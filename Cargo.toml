@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/convertino-core", "crates/convertino"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/djshiye/Convertino"
+authors = ["Dino"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Image codecs are painfully slow unoptimised; keep tests fast.
+[profile.dev.package."*"]
+opt-level = 2

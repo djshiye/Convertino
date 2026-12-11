@@ -1,0 +1,295 @@
+//! Which conversions exist, which tools they need, and in what order to offer them.
+//!
+//! This is the single source of truth: the UI only offers what [`targets`]
+//! returns, and the worker only runs what [`recipe`] describes.
+
+use crate::format::{Family, Format};
+use crate::tools::{Tool, ToolSet};
+
+/// How a conversion is carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recipe {
+    /// Decode and encode pictures in Rust (HEIC/AVIF are decoded with libheif).
+    Image,
+    /// Put a picture on a PDF page.
+    ImageToPdf,
+    /// Render PDF pages to pictures with Poppler.
+    PdfToImage,
+    /// PDF text and pictures through Poppler's HTML export, then Pandoc.
+    PdfToDocx,
+    /// Audio or video through FFmpeg.
+    Media,
+    /// Document through Pandoc.
+    Pandoc,
+    /// Document through Pandoc to ODT, then LibreOffice to PDF.
+    PandocThenOffice,
+    /// Document or spreadsheet through LibreOffice.
+    Office,
+    /// Table conversion in Rust.
+    Table,
+    /// Table read in Rust, written as XLSX, then converted by LibreOffice.
+    TableThenOffice,
+}
+
+/// Picture targets, in menu order (design spec 9.1).
+const IMAGE_OUT: &[Format] = &[
+    Format::Jpeg,
+    Format::Png,
+    Format::Webp,
+    Format::Avif,
+    Format::Gif,
+    Format::Tiff,
+    Format::Bmp,
+    Format::Pdf,
+];
+/// Audio targets (design spec 9.2).
+const AUDIO_OUT: &[Format] = &[
+    Format::Mp3,
+    Format::M4a,
+    Format::Opus,
+    Format::Flac,
+    Format::Wav,
+];
+/// Video targets (design spec 9.3).
+const VIDEO_OUT: &[Format] = &[
+    Format::Mp4,
+    Format::Webm,
+    Format::Mkv,
+    Format::Mov,
+    Format::Gif,
+    Format::Mp3,
+    Format::M4a,
+];
+
+/// The menu never shows more than this many wedges.
+pub const MAX_TARGETS: usize = 8;
+
+/// Candidate targets for `from`, in menu order, before tool checks.
+/// Follows the design spec (section 9); HTML, plain text, AVI and ICO are
+/// extra inputs that reuse the nearest family's list.
+fn candidates(from: Format) -> Vec<Format> {
+    use Format::*;
+    let list: Vec<Format> = match from {
+        f if f.family() == Family::Image => IMAGE_OUT.to_vec(),
+        f if f.family() == Family::Audio => AUDIO_OUT.to_vec(),
+        f if f.family() == Family::Video => VIDEO_OUT.to_vec(),
+        Pdf => vec![Docx, Png, Jpeg],
+        Docx => vec![Pdf, Markdown, Odt],
+        Odt => vec![Docx, Pdf, Markdown],
+        Markdown => vec![Pdf, Docx, Html, Odt],
+        Html => vec![Pdf, Docx, Markdown, Odt],
+        Txt => vec![Pdf, Docx, Odt],
+        Csv => vec![Xlsx, Ods, Pdf],
+        Xlsx | Xls => vec![Csv, Ods, Pdf],
+        Ods => vec![Xlsx, Csv, Pdf],
+        _ => vec![],
+    };
+    list.into_iter().filter(|t| *t != from).collect()
+}
+
+/// How to turn `from` into `to`, or `None` when Convertino can't.
+pub fn recipe(from: Format, to: Format) -> Option<Recipe> {
+    use Format::*;
+    if from == to || !candidates(from).contains(&to) {
+        return None;
+    }
+    let r = match (from.family(), from, to) {
+        (Family::Image, _, Pdf) => Recipe::ImageToPdf,
+        (Family::Image, _, _) => Recipe::Image,
+        (Family::Audio | Family::Video, _, _) => Recipe::Media,
+        (_, Pdf, Png | Jpeg) => Recipe::PdfToImage,
+        (_, Pdf, Docx) => Recipe::PdfToDocx,
+        (_, Markdown | Html, Pdf) => Recipe::PandocThenOffice,
+        (_, Markdown | Html, _) => Recipe::Pandoc,
+        (_, Docx | Odt, Pdf | Docx | Odt) => Recipe::Office,
+        (_, Docx | Odt, _) => Recipe::Pandoc,
+        (_, Txt, _) => Recipe::Office,
+        (_, Csv, Ods | Pdf) => Recipe::TableThenOffice,
+        (_, Xls | Xlsx | Ods, Ods | Xlsx | Pdf) => Recipe::Office,
+        (Family::Table, _, _) => Recipe::Table,
+        _ => return None,
+    };
+    Some(r)
+}
+
+/// The tools a conversion needs.
+pub fn tools_needed(from: Format, to: Format) -> Vec<Tool> {
+    let Some(r) = recipe(from, to) else {
+        return vec![];
+    };
+    let mut t = match r {
+        Recipe::Image | Recipe::ImageToPdf => vec![],
+        Recipe::PdfToImage => vec![Tool::Pdftoppm],
+        Recipe::PdfToDocx => vec![Tool::Pdftohtml, Tool::Pandoc],
+        Recipe::Media => vec![Tool::Ffmpeg, Tool::Ffprobe],
+        Recipe::Pandoc => vec![Tool::Pandoc],
+        Recipe::PandocThenOffice => vec![Tool::Pandoc, Tool::LibreOffice],
+        Recipe::Office | Recipe::TableThenOffice => vec![Tool::LibreOffice],
+        Recipe::Table => vec![],
+    };
+    if matches!(from, Format::Heic | Format::Avif) && r != Recipe::Media {
+        t.push(Tool::HeifConvert);
+    }
+    t
+}
+
+/// One entry of the menu for a source file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// The format the file would become.
+    pub format: Format,
+    /// The tool that must be installed first, if one is missing.
+    pub missing: Option<Tool>,
+}
+
+/// Every conversion offered for `from`, most useful first, each marked with
+/// any missing tool. Conversions with a missing tool should be shown as
+/// unavailable, not hidden, so people learn what to install.
+pub fn targets(from: Format, tools: &ToolSet) -> Vec<Target> {
+    candidates(from)
+        .into_iter()
+        .filter(|to| recipe(from, *to).is_some())
+        .map(|format| Target {
+            format,
+            missing: tools.first_missing(&tools_needed(from, format)),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_candidate_has_a_recipe() {
+        for from in Format::ALL {
+            for to in candidates(*from) {
+                assert!(recipe(*from, to).is_some(), "{from:?} -> {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_format_can_be_converted() {
+        let all = ToolSet::with(Tool::ALL);
+        for f in Format::ALL {
+            assert!(!targets(*f, &all).is_empty(), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn never_offers_identity_or_nonsense() {
+        let all = ToolSet::with(Tool::ALL);
+        for from in Format::ALL {
+            for t in targets(*from, &all) {
+                assert_ne!(t.format, *from);
+                assert!(t.missing.is_none());
+                if from.family() == Family::Audio {
+                    assert_eq!(
+                        t.format.family(),
+                        Family::Audio,
+                        "audio can only become audio"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn never_more_than_eight_wedges() {
+        for from in Format::ALL {
+            assert!(candidates(*from).len() <= MAX_TARGETS, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn follows_the_design_spec_order() {
+        use Format::*;
+        let all = ToolSet::with(Tool::ALL);
+        let order = |f| {
+            targets(f, &all)
+                .into_iter()
+                .map(|t| t.format)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            order(Heic),
+            vec![Jpeg, Png, Webp, Avif, Gif, Tiff, Bmp, Pdf]
+        );
+        assert_eq!(order(Png), vec![Jpeg, Webp, Avif, Gif, Tiff, Bmp, Pdf]);
+        assert_eq!(order(Flac), vec![Mp3, M4a, Opus, Wav]);
+        assert_eq!(order(Mkv), vec![Mp4, Webm, Mov, Gif, Mp3, M4a]);
+        assert_eq!(order(Docx), vec![Pdf, Markdown, Odt]);
+        assert_eq!(order(Odt), vec![Docx, Pdf, Markdown]);
+        assert_eq!(order(Markdown), vec![Pdf, Docx, Html, Odt]);
+        assert_eq!(order(Pdf), vec![Docx, Png, Jpeg]);
+        assert_eq!(order(Csv), vec![Xlsx, Ods, Pdf]);
+        assert_eq!(order(Xls), vec![Csv, Ods, Pdf]);
+        assert_eq!(order(Ods), vec![Xlsx, Csv, Pdf]);
+    }
+
+    #[test]
+    fn rubric_pairs_are_covered() {
+        use Format::*;
+        let pairs = [
+            (Png, Jpeg),
+            (Jpeg, Webp),
+            (Webp, Avif),
+            (Heic, Jpeg),
+            (Svg, Png),
+            (Tiff, Gif),
+            (Bmp, Png),
+            (Mp3, Flac),
+            (Wav, Opus),
+            (Ogg, M4a),
+            (Mp4, Webm),
+            (Mkv, Mov),
+            (Mov, Mp4),
+            (Mp4, Gif),
+            (Mp4, Mp3),
+            (Docx, Pdf),
+            (Pdf, Docx),
+            (Docx, Markdown),
+            (Markdown, Docx),
+            (Markdown, Pdf),
+            (Markdown, Html),
+            (Odt, Docx),
+            (Docx, Odt),
+            (Csv, Xlsx),
+            (Xlsx, Csv),
+            (Csv, Ods),
+            (Ods, Csv),
+            (Xlsx, Pdf),
+            (Png, Pdf),
+            (Pdf, Png),
+        ];
+        for (a, b) in pairs {
+            assert!(recipe(a, b).is_some(), "{a:?} -> {b:?}");
+        }
+    }
+
+    #[test]
+    fn missing_tools_are_reported() {
+        let none = ToolSet::with(&[]);
+        let t = targets(Format::Docx, &none);
+        let pdf = t.iter().find(|t| t.format == Format::Pdf).unwrap();
+        assert_eq!(pdf.missing, Some(Tool::LibreOffice));
+        let png = targets(Format::Jpeg, &none);
+        assert!(
+            png.iter().all(|t| t.missing.is_none()),
+            "images need no tools"
+        );
+        let heic = targets(Format::Heic, &none);
+        assert!(heic.iter().all(|t| t.missing == Some(Tool::HeifConvert)));
+    }
+
+    #[test]
+    fn popular_targets_come_first() {
+        let all = ToolSet::with(Tool::ALL);
+        assert_eq!(targets(Format::Png, &all)[0].format, Format::Jpeg);
+        assert_eq!(targets(Format::Jpeg, &all)[0].format, Format::Png);
+        assert_eq!(targets(Format::Docx, &all)[0].format, Format::Pdf);
+        assert_eq!(targets(Format::Mov, &all)[0].format, Format::Mp4);
+        assert_eq!(targets(Format::Csv, &all)[0].format, Format::Xlsx);
+    }
+}
