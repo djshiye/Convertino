@@ -44,13 +44,13 @@ jobs:
 
       - name: Move the Flatpak system folder off the overlay
         # The image's runtimes sit in a lower overlay layer, where Flatpak's
-        # updates fail with "Invalid cross-device link". The job container
-        # is privileged, so copy them to the runner's disk and mount that.
+        # updates fail with "Invalid cross-device link". Copy them to the
+        # runner's disk and point Flatpak there for every later step.
         run: |
           dir="$RUNNER_TEMP/flatpak-system"
           mkdir -p "$dir"
           cp -a /var/lib/flatpak/. "$dir"/
-          mount --bind "$dir" /var/lib/flatpak
+          echo "FLATPAK_SYSTEM_DIR=$dir" >> "$GITHUB_ENV"
 
       - name: Refuse unpinned sources
         run: build-aux/pin-sources.sh --check "$APP_MANIFEST"
