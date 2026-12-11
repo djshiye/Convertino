@@ -36,6 +36,11 @@ reader. They are not product UI and must not be built.
    is never touched.
 5. **Nothing leaves the computer.** No network, no telemetry, no accounts.
 6. **Everything works without a mouse,** and Orca says what is happening.
+7. **Clean, minimal, beautiful (Dino's call).** The ring holds only what you
+   act on: no hint bar, no corner buttons, no labels that aren't needed
+   right now. Detail appears where you look: the second line of a wedge
+   shows only on the hovered or selected wedge, and key numbers appear only
+   once you use the keyboard.
 
 ## 2. Entry points and flows
 
@@ -89,8 +94,8 @@ the first-run text, so they can never disagree.
 
 ### 2.2 Copy and paste (E2)
 
-Shortcut, Ctrl+V, number key. The ring opens in Idle (01), whose hub and
-hint pill both show Ctrl+V. Ctrl+V loads the copied files and goes to Menu
+Shortcut, Ctrl+V, number key. The ring opens in Idle (01), whose hub shows
+Ctrl+V. Ctrl+V loads the copied files and goes to Menu
 (03). Then it works like E1 from step 4. If the clipboard holds no files,
 Ctrl+V shakes the hub (no shake under Reduce Animation) and replaces the
 hub's second line with "Copy a file in Files first". The message stays until
@@ -121,7 +126,7 @@ pointer is on, and the ring is drawn at the pointer inside it.
 | Surface | `GtkWindow` (not `AdwApplicationWindow`), undecorated, maximised, transparent CSS background, title "Convertino". Maximised, not fullscreen, so the top bar stays visible. |
 | Focus and stacking | The window must map **focused and on top**. Each show uses the XDG activation token from the trigger: the portal `Activated` signal's `activation_token` option, or the `activation-token` platform data that `GApplication` receives when the fallback custom shortcut launches `--toggle`. It is applied with `gtk_window_set_startup_id()` before `present()`. Without a token, GNOME's focus-stealing prevention may show "Convertino is ready" instead; section 15 covers that case. |
 | Pointer position | Read from the first `GtkDropTarget` motion (E1) or pointer `enter`/`motion` event (other flows) after the surface maps. If none arrives within 50 ms (touch, no pointer), centre on the work area. |
-| Clamping | The ring, its corner buttons and its hint pill must be fully visible: clamp the centre so everything stays 12 px inside the work area. |
+| Clamping | The ring must be fully visible: clamp the centre so everything stays 12 px inside the work area. |
 | Monitor | Mutter opens new windows on the pointer's monitor. The window is re-maximised on that monitor each time it shows. |
 | Input | The whole window takes input. The area outside the ring is a transparent catch layer: a click there dismisses, in **every** state. Drops are accepted on the whole window and treated as drops on the hub, so a release just outside the ring still works. |
 | Hide, not destroy | Closing hides the window. The widget tree stays built so the next open is warm. |
@@ -129,15 +134,15 @@ pointer is on, and the ring is drawn at the pointer inside it.
 
 ## 4. States
 
-| # | State | Hub | Ring | Hint pill | Leaves to |
-|---|---|---|---|---|---|
-| 01 | Idle | Dashed accent circle, folder icon, "Choose a file", "or press Ctrl+V". The whole hub is a button that opens the chooser. | Seven family wedges (Images, Video, Audio, PDF, Documents, Markdown, Sheets) in a muted fill. Each opens a filtered chooser. | Ctrl V Paste · Ctrl O Choose · Esc Close | 02, 03, closed |
-| 02 | Drag over | Accent tint and border, "Release to convert" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file". | Detected family marked with the focus ring, others at 38% opacity. | Esc Cancel | 03, 07, 01 |
-| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". | 2 to 8 target wedges, each with a format name and a plain hint ("Photos, small"). The rim shows key numbers 1–8. The hovered or selected wedge fills with the active accent. | 1–8 Convert · ← → Move · Esc Close (the number range matches the wedge count) | 05, closed |
-| 04 | Menu, keyboard | Same as 03. | Selected wedge filled, plus the focus ring: a 2 px `--window-fg-color` line with a 2 px surface-coloured halo on each side (mockup 04). | Same as 03 | 05, closed |
-| 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | Esc Cancel conversion | 06, 07, 03 (cancel) |
-| 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested). | ↵ Open · Esc Close | closed, 03 (new drop or paste) |
-| 07 | Error | Error icon on an error tint, "Couldn't convert". | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | Esc Close | 03, closed |
+| # | State | Hub | Ring | Leaves to |
+|---|---|---|---|---|
+| 01 | Idle | Dashed accent circle, folder icon, "Choose a file", "or press Ctrl+V". The whole hub is a button that opens the chooser. | Seven family wedges (Images, Video, Audio, PDF, Documents, Markdown, Sheets) in a muted fill. Each opens a filtered chooser. | 02, 03, closed |
+| 02 | Drag over | Accent tint and border, "Release to convert" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file". | Detected family marked with the focus ring, others at 38% opacity. | 03, 07, 01 |
+| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". | 2 to 8 target wedges showing just the format name. The hovered or selected wedge fills with the active accent and adds a plain second line ("Photos, small"). | 05, closed |
+| 04 | Menu, keyboard | Same as 03. | Selected wedge filled, plus the focus ring: a 2 px `--window-fg-color` line with a 2 px surface-coloured halo on each side. Key numbers 1–8 fade in on the rim from the first key press, and stay hidden for pointer-only use (mockup 04). | 05, closed |
+| 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | 06, 07, 03 (cancel) |
+| 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested). | closed, 03 (new drop or paste) |
+| 07 | Error | Error icon on an error tint, "Couldn't convert". | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | 03, closed |
 
 Extra mockups: 09 shows E1 over a Files window, 10 shows a 60-character file
 name, and 11 shows an error with a 4-line body at Large Text.
@@ -156,11 +161,10 @@ background and finishes with a GNOME notification (section 7.3).
 |---|---|
 | Ring surface radius | 202 (diameter 404) |
 | Wedge band | inner radius 82, outer radius 178 |
-| Rim (key numbers) | 178 to 202, numbers at radius 190, 12 px bold |
+| Rim | 178 to 202. Plain bezel; in keyboard use it carries the key numbers at radius 190, 12 px bold |
 | Gap between wedges | 4 px, drawn as a surface-coloured stroke |
 | Hub radius | 72, drop ring inset 6 px |
-| Corner buttons | 34 px circles at ±45° from 12 o'clock, centre radius 226. Left: Preferences (`emblem-system-symbolic`). Right: Close (`window-close-symbolic`). |
-| Hint pill | 34 px tall, centred, 34 px below the ring |
+| Chrome | None. No close or preferences buttons and no hint bar. The ring closes on Esc, a click outside or the shortcut; Preferences open from the app grid or Ctrl+, |
 | Wedge count | 2 to 8. First wedge centred at 12 o'clock, then clockwise. 8 is the hard limit (section 9 never needs more). |
 | Min target | Every wedge is ≥ 96 px deep and ≥ 44 px wide at its inner edge (holds at 8 wedges: 2π·82/8 − 4 = 60 px). |
 
@@ -186,7 +190,6 @@ scale. Icons are symbolic SVG, never bitmaps.
 | Focus ring | 2 px `--window-fg-color` line, with a 2 px halo in the surface colour (`--popover-bg-color`) on both sides | Readable on a filled accent wedge and on a plain one (5.3). Replaces the default 50% accent ring, which vanishes on an accent fill. |
 | Success | `--success-color` on `--success-bg-color` at 14% | |
 | Error | `--error-color` on `--error-bg-color` at 10% | |
-| Hint pill | `osd` style, background `rgb(0 0 6 / 78%)` (light) or `rgb(0 0 0 / 80%)` (dark), white text; keycaps white at 14% (light) or 16% (dark) | Opaque enough to pass AA over any window behind it, even pure white (5.3) |
 
 No hex colours in Rust or CSS. The mockups use the default blue accent and
 libadwaita 1.8 values for illustration.
@@ -221,8 +224,6 @@ Other pairs in the mockups (measured):
 
 | Rim key numbers (12 px bold) | #5e5e66 on #ffffff = 6.42 | #c0c0c6 on #36363a = 6.64 |
 | Rim number of the active wedge | #1c63c4 on #ffffff = 5.78 | #8cbcf2 on #36363a = 6.07 |
-| Hint pill label, worst case over pure white | white on pill = 11.65 | white on pill = 12.6 |
-| Hint pill keycap text, worst case over pure white | white on keycap = 7.54 | white on keycap = 7.6 |
 | Focus ring against its halo | #2e2e33 on #ffffff = 13.51 | #ffffff on #36363a = 12.03 |
 | Focus halo against the filled wedge | #ffffff on #2967b2 = 5.71 | ring #ffffff on #2967b2 = 5.71 |
 
@@ -239,11 +240,11 @@ order.
 ### 5.4 High contrast and large text
 
 - With `AdwStyleManager:high-contrast`, wedges get a 1 px `--border-color`
-  outline, gaps become 2 px `--window-fg-color` lines, transparency is
-  removed from the hint pill, and faded wedges use 60% instead of 38%.
+  outline, gaps become 2 px `--window-fg-color` lines, and faded wedges use
+  60% instead of 38%.
 - Large Text scales the ring 1.25× and the labels with it. If a label still
-  does not fit its wedge, the hint line ("Photos, small") is hidden first, then
-  the name may ellipsise. Names are short by design (max 8 chars).
+  does not fit its wedge, the selected wedge's second line ("Photos, small")
+  is hidden first, then the name may ellipsise. Names are short by design (max 8 chars).
 
 ### 5.5 Type
 
@@ -264,7 +265,7 @@ Symbolic icons from the Adwaita icon theme only, recoloured with
 `audio-x-generic-symbolic`, `x-office-document-symbolic`,
 `text-x-generic-symbolic` (Markdown), `x-office-spreadsheet-symbolic`,
 `folder-download-symbolic`, `object-select-symbolic`,
-`dialog-error-symbolic`, `window-close-symbolic`, `emblem-system-symbolic`.
+`dialog-error-symbolic`.
 The PDF family uses `x-office-document-symbolic` with the label "PDF". The
 mockup icons are hand-drawn stand-ins for these.
 
@@ -336,6 +337,11 @@ When opened by the shortcut, focus starts on the hub (Idle) or the first
 wedge (Menu). Focus is always visible (focus ring drawn whenever the last
 input was a key, per GTK's focus-visible rule).
 
+With no hint bar on screen, keys are discoverable in four places: the key
+numbers that appear on the rim once the keyboard is in use, Orca's
+announcements (6.4), the first-run dialog, and the shortcuts dialog
+(Ctrl+?). Every wedge also has a tooltip naming its key ("JPEG · 1").
+
 ### 6.2 Copy and paste (no drag needed)
 
 Copying files in Files puts a file list on the clipboard. Convertino reads
@@ -353,7 +359,6 @@ anything else on the clipboard are never read.
 | Family wedge | `button` | "Choose an image…" | |
 | Hub | `button` (Idle), `img` (Menu) | "Choose a file…" / "holiday.heic, HEIC image, 4.2 MB" | |
 | Progress | `progress-bar` | "Converting to JPEG" | value now/min/max updated |
-| Corner buttons | `button` | "Preferences", "Close" | tooltips with the same text |
 
 Every wedge is a real focusable widget (a `GtkWidget` subclass with a custom
 `contains()` for its shape), not a drawn region. That gives focus, keyboard
@@ -366,7 +371,7 @@ Use `gtk_accessible_announce` (GTK ≥ 4.14) with polite priority unless noted.
 | Moment | Announcement |
 |---|---|
 | Open | "Convertino. Press Control V to paste a copied file, or Control O to choose one." (In Drag over: "Convertino. Release to convert.") |
-| File loaded | "holiday.heic loaded. 8 formats. JPEG, 1 of 8." |
+| File loaded | "holiday.heic loaded. 8 formats. JPEG, 1 of 8. Press a number to convert, or Escape to close." |
 | Unsupported | (assertive) "Can't convert ZIP files." |
 | Ctrl+V with no files on the clipboard | (assertive) "Nothing to paste. Copy a file in Files first." |
 | Progress | Every 25%: "25 percent". Never more often than every 2 s. |
@@ -606,7 +611,6 @@ hidden. They are never shown greyed out.
 | Output | Save converted files in | `AdwComboRow`: Downloads, Next to the Original, Ask Every Time | Downloads |
 | Output | If a file with that name exists | `AdwComboRow`: Keep Both, Ask | Keep Both |
 | Privacy | Remove location from photos | `AdwSwitchRow` | On |
-| Appearance | Show keyboard hints | `AdwSwitchRow` (the hint pill) | On |
 | Quality | Image and video quality | `AdwComboRow`: Smaller Files, Balanced, Best Quality | Balanced |
 
 Footer: "Files never leave this computer. Conversions run offline in a
@@ -745,8 +749,7 @@ Each line is a pass/fail check.
 8. Screenshots of states 01–07 and mockups 09–11, light and dark, at 100%
    and 200% scale, compared with the mockups. Any visible difference over
    2 px is a defect.
-9. All text pairs ≥ 4.5:1 and graphics ≥ 3:1, including the focus ring and
-   the hint pill over a white window, measured from those screenshots with
+9. All text pairs ≥ 4.5:1 and graphics ≥ 3:1, including the focus ring, measured from those screenshots with
    every GNOME accent colour.
 10. High contrast and Large Text: nothing clipped, nothing overlapping; the
     long-name and 4-line error cases match mockups 10 and 11.

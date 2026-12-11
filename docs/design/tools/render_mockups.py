@@ -15,7 +15,7 @@ OUT.mkdir(exist_ok=True)
 
 # Frame and ring geometry (logical px, 1x)
 W, H = 560, 600
-CX, CY = 280, 276
+CX, CY = 280, 300
 SURFACE_R = 202     # outer edge of the ring surface (rim carries the 1–8 key numbers)
 WEDGE_R1 = 82       # inner edge of wedges
 WEDGE_R2 = 178      # outer edge of wedges
@@ -121,6 +121,11 @@ def keycap(x, y, label, t):
 
 
 def hint_pill(t, items):
+    # Removed by design decision (SPEC 1, principle 7): the ring carries no hint bar.
+    return ""
+
+
+def _unused_hint_pill(t, items):
     # items: list of (keys, label)
     parts, x = [], 0
     inner = []
@@ -158,6 +163,11 @@ def surface(t):
 
 
 def corner_buttons(t):
+    # Removed: Esc, a click outside or the shortcut close the ring; Preferences open from the app grid.
+    return ""
+
+
+def _unused_corner_buttons(t):
     out = []
     for deg, ic, lbl in ((-45, "gear", "Preferences"), (45, "close", "Close")):
         x, y = pol(SURFACE_R + 24, deg)
@@ -166,7 +176,7 @@ def corner_buttons(t):
     return "".join(out)
 
 
-def wedges(t, items, active=None, focus=None, dim_all=False, faded=None, numbers=True):
+def wedges(t, items, active=None, focus=None, dim_all=False, faded=None, numbers=False):
     n = len(items)
     span = 360 / n
     start = -span / 2
@@ -195,8 +205,10 @@ def wedges(t, items, active=None, focus=None, dim_all=False, faded=None, numbers
             out.append(icon(it["icon"], lx, ly - 14, 20, fg))
             out.append(text(lx, ly + 12, it["name"], 13, 600, fg))
         else:
-            out.append(text(lx, ly + (0 if it.get("sub") else 5), it["name"], 16, 700, fg))
-            if it.get("sub"):
+            # Only the active wedge shows its second line; the rest show just the format name.
+            show_sub = bool(it.get("sub")) and is_active
+            out.append(text(lx, ly + (0 if show_sub else 5), it["name"], 16, 700, fg))
+            if show_sub:
                 out.append(text(lx, ly + 16, it["sub"], 12, 500, fg2))
         if numbers:
             nx, ny = pol((WEDGE_R2 + SURFACE_R) / 2, mid)
@@ -307,7 +319,7 @@ def s_menu_doc_kb(t):
     inner = (doc_thumb(t, CX, CY - 20)
              + text(CX, CY + 18, "Q4 report.docx", 14, 700, t["fg"])
              + text(CX, CY + 35, "Word · 380 KB", 12, 500, t["fg2"]))
-    body = (surface(t) + wedges(t, DOC_TARGETS, active=0, focus=0) + hub(t, inner) + corner_buttons(t)
+    body = (surface(t) + wedges(t, DOC_TARGETS, active=0, focus=0, numbers=True) + hub(t, inner) + corner_buttons(t)
             + hint_pill(t, [(["1–3"], "Convert"), (["←", "→"], "Move"), (["Esc"], "Close")]))
     return frame(t, body, "Menu: document formats, keyboard focus on PDF")
 
@@ -354,7 +366,7 @@ def s_error(t):
 
 
 def s_prefs(t):
-    PW, PH = 560, 660
+    PW, PH = 560, 580
     rows = [
         ("Shortcut", None),
         ("Open Convertino", "kbd:Super+Alt+C"),
@@ -363,8 +375,6 @@ def s_prefs(t):
         ("If a file with that name exists", "drop:Keep both"),
         ("Privacy", None),
         ("Remove location from photos", "sw:on"),
-        ("Appearance", None),
-        ("Show keyboard hints", "sw:on"),
         ("Quality", None),
         ("Image and video quality", "drop:Balanced"),
     ]
