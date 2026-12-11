@@ -14,9 +14,9 @@ use gtk::{gdk, gio, glib};
 
 use crate::hub::HubMode;
 use crate::model::{self, FAMILIES, Loaded, Phase};
+use crate::prefs;
 use crate::settings::{self, OutputPlace, Settings};
 use crate::stage::Stage;
-use crate::{prefs, shortcut};
 
 /// Messages from the conversion thread.
 enum Msg {
@@ -350,12 +350,24 @@ impl Ring {
             );
         }
         self.focus_default();
-        if !i.settings.borrow().welcomed {
-            i.settings.borrow_mut().welcomed = true;
-            i.settings.borrow().save();
-            if shortcut::current().is_none() {
-                prefs::welcome(&i.window);
-            }
+    }
+
+    /// Opens the ring using the XDG activation token from the trigger (the
+    /// portal's `Activated` signal or the launcher), so GNOME maps it focused
+    /// and on top (design spec 3).
+    pub fn show_with_token(&self, files: Vec<PathBuf>, token: Option<&str>) {
+        if let Some(t) = token.filter(|t| !t.is_empty()) {
+            self.0.window.set_startup_id(t);
+        }
+        self.show(files);
+    }
+
+    /// Like `toggle`, with an activation token.
+    pub fn toggle_with_token(&self, token: Option<&str>) {
+        if self.0.window.is_visible() {
+            self.hide();
+        } else {
+            self.show_with_token(vec![], token);
         }
     }
 

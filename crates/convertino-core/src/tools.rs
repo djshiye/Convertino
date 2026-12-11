@@ -63,7 +63,8 @@ impl Tool {
 }
 
 /// Directories searched for tools, inside and outside the sandbox.
-pub const TOOL_DIRS: &[&str] = &["/app/bin", "/usr/local/bin", "/usr/bin"];
+/// `/app/office/bin` is the LibreOffice Flatpak extension (spec 9.7).
+pub const TOOL_DIRS: &[&str] = &["/app/bin", "/app/office/bin", "/usr/local/bin", "/usr/bin"];
 
 /// Finds the first existing executable for `tool` in `dirs`.
 pub fn find_in(tool: Tool, dirs: &[&str]) -> Option<PathBuf> {
