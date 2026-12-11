@@ -144,14 +144,15 @@ pointer is on, and the ring is drawn at the pointer inside it.
 |---|---|---|---|---|
 | 01 | Idle | Dashed accent circle, folder icon, "Choose a file", "or press Ctrl+V". The whole hub is a button that opens the chooser. | Seven family wedges (Images, Video, Audio, PDF, Documents, Markdown, Sheets) in a muted fill. Each opens a filtered chooser. | 02, 03, closed |
 | 02 | Drag over | Accent tint and border, "Release on a format" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file", and no wedges. | The file's target wedges, exactly as in Menu. The wedge under the pointer fills with the accent and shows its second line. If the type can't be read during hover (spike S1), the hub says "Release to choose" and no wedges show until the drop. | 06 via 05 (release on a wedge), 03 (release on the hub), 07, 01 |
-| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". | 2 to 8 target wedges showing just the format name. The hovered or selected wedge fills with the active accent and adds a plain second line ("Photos, small"). Touch has no hover, so when the last input was a touchscreen every wedge shows its second line. | 05, closed |
+| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". The family's fixed slots (9.8): a wedge, showing just the format name, for each target offered, and an empty notch for the rest, including the file's own format (mockup 12). The hovered or selected wedge fills with the active accent and adds a plain second line ("Photos, small"). Touch has no hover, so when the last input was a touchscreen every wedge shows its second line. | 05, closed |
 | 04 | Menu, keyboard | Same as 03. | Selected wedge filled, plus the focus ring: a 2 px `--window-fg-color` line with a 2 px surface-coloured halo on each side. Key numbers 1–8 fade in on the rim from the first key press, and stay hidden for pointer-only use (mockup 04). | 05, closed |
 | 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | 06, 07, 03 (cancel) |
 | 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested), in the lower ring where the pointer rests after a choice. Nothing in the ring moves when this state appears. | closed, 03 (new drop or paste) |
 | 07 | Error | Error icon on an error tint, "Couldn't convert". | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | 03, closed |
 
 Extra mockups: 09 shows E1 over a Files window, 10 shows a 60-character file
-name, and 11 shows an error with a 4-line body at Large Text.
+name, 11 shows an error with a 4-line body at Large Text, and 12 shows a PNG
+with its own slot left as a notch.
 
 Cancelling (05 → 03): the partial output is deleted, the ring returns to the
 Menu with the same file loaded, and a toast says "Conversion cancelled".
@@ -171,8 +172,8 @@ background and finishes with a GNOME notification (section 7.3).
 | Gap between wedges | 4 px, drawn as a surface-coloured stroke |
 | Hub radius | 72, drop ring inset 6 px |
 | Chrome | None. No close or preferences buttons and no hint bar. The ring closes on Esc, a click outside or the shortcut; Preferences open from the app grid or Ctrl+, |
-| Wedge count | 2 to 8. First wedge centred at 12 o'clock, then clockwise. 8 is the hard limit (section 9 never needs more). |
-| Min target | Every wedge is ≥ 96 px deep and ≥ 44 px wide at its inner edge (holds at 8 wedges: 2π·82/8 − 4 = 60 px). |
+| Slots | Target menus use fixed slots on an 8-point compass, one every 45°, 12 o'clock first (section 9.8). Each slot's sector reaches halfway to its neighbouring slots in that family, so a family's sectors never change with the input. A slot with no target is a **notch**: the sector in the wedge fill at 32% opacity, no label, no number. The Idle ring keeps 7 evenly spaced family wedges. |
+| Min target | Every wedge is ≥ 96 px deep and ≥ 44 px wide at its inner edge (the narrowest slot is 45°: 2π·82/8 − 4 = 60 px). |
 
 All sizes scale with the GNOME text scaling factor (Large Text = 1.25×). The
 ring is drawn with `GtkSnapshot` paths, so it is sharp at any fractional
@@ -334,10 +335,10 @@ Animation), every animation is instant. No exceptions.
 | Super+Alt+C (shortcut) | Close | Close | Hide (keeps converting) | Close | Close |
 | Ctrl+V | Load copied files | Replace file | – | Load and start over | Load and start over |
 | Ctrl+O | Open chooser | Open chooser | – | Open chooser | Open chooser |
-| 1–8 | Open chooser for family N | **Convert** to target N | – | – | – |
+| 1–8 | Open chooser for family N | **Convert** to the target in slot N (9.8); a notch's number does nothing | – | – | – |
 | ↑ → ↓ ← | Same rule as Menu, over the family wedges | Directional, then stepping (see below) | Focus Cancel | Move between buttons | Move between buttons |
 | Tab, Shift+Tab | Move clockwise / anticlockwise, then the hub | Move clockwise / anticlockwise | Focus Cancel | Move between buttons | Move between buttons |
-| Home / End | First / last wedge | First / last wedge | – | – | – |
+| Home / End | First / last wedge | First / last wedge (clockwise from 12 o'clock, notches skipped) | – | – | – |
 | Enter, Space | Activate | Convert selected | Cancel (on button) | Activate focused (Open by default) | Activate focused |
 | Shift+F10, Menu | – | Options popover for selected wedge | – | – | – |
 | Ctrl+, | Preferences | Preferences | Preferences | Preferences | Preferences |
@@ -348,22 +349,26 @@ A **run** is a series of presses of the same arrow with no other key or
 pointer input in between.
 1. On the **first press of a run**, if focus is not on the wedge nearest
    that direction, the arrow jumps there. Nearest means the smallest angle between the wedge's centre and
-   the arrow's direction. A tie goes to the lower-numbered wedge: with 3
-   wedges (at 12, 4 and 8 o'clock), ↓ goes to the 4 o'clock wedge.
+   the arrow's direction. A tie goes to the lower-numbered wedge: for a
+   PDF, whose 6 o'clock slot is a notch, ↓ goes to PNG at 3 o'clock.
 2. Every **later press in the run**, and a first press when focus is
    already on that nearest wedge, steps to the next wedge: clockwise for →
    and ↓, anticlockwise for ← and ↑. Rule 1 never applies again within a
    run, so the focus never swings back. With 8 wedges, pressing ↓ three
    times goes 1 → 5 → 6 → 7. Holding one arrow walks the whole ring, so
    every wedge, diagonals included, is reachable with any arrow.
-3. Orca reads each move the same way ("PNG, 3 of 8"), as in any menu.
+3. Notches are skipped by every rule above: only wedges can be nearest or
+   next.
+4. Orca reads each move the same way ("PNG, 3 of 8"), counting only the
+   wedges shown, as in any menu.
 
 Number keys convert straight away, so keyboard users also get one choice.
 When opened by the shortcut, focus starts on the hub (Idle). In Menu it
 starts on **the target last used for this input type** (HEIC, DOCX and so
-on), so Enter repeats the last conversion; with no history, the 12 o'clock
-wedge. The order of wedges never changes because of use: the memory only
-moves focus, never a wedge. It is stored in GSettings, locally, as one
+on), so Enter repeats the last conversion. With no history it starts on the
+12 o'clock wedge; if 12 o'clock is a notch, on PDF at 6 o'clock where
+offered; otherwise on the first wedge clockwise from 12. Slots never change
+because of use: the memory only moves focus, never a wedge. It is stored in GSettings, locally, as one
 format pair per input type (no file names). Focus is always visible (focus ring drawn whenever the last
 input was a key, per GTK's focus-visible rule).
 
@@ -414,10 +419,24 @@ Use `gtk_accessible_announce` (GTK ≥ 4.14) with polite priority unless noted.
 Selection depends on **direction**, not exact position, as in classic pie
 menus:
 
-- Outside the hub, a point belongs to the wedge whose angle it is in. The
+- Outside the hub, a point belongs to the slot whose angle it is in. The
   4 px drawn gaps are split between neighbours, so there are no dead pixels
   between wedges. Hover highlight follows the same rule, so what lights up
   is what you get.
+- A **notch** never highlights. A click on it does nothing (it does not
+  dismiss, because it is inside the ring). A release on it in Drag over
+  counts as a release on the hub: the ring goes to Menu with the file
+  loaded, so nothing is lost.
+- **Magnetism.** GNOME on Wayland doesn't let an app move or slow the real
+  pointer, so the ring makes the *selection* sticky instead:
+  - Hysteresis: once a wedge is highlighted, it keeps the highlight until
+    the pointer is 8° past the boundary into a neighbouring slot. Hand
+    tremor near a boundary never flickers the highlight. A click or release
+    selects what is highlighted, so what lights up is still what you get.
+  - The hub selects nothing. The whole sector of a wedge, plus the 64 px
+    release margin below, pulls in near misses.
+  - Nothing moves to show it. Wedges never shift or stretch toward the
+    pointer, so the ring stays still and calm.
 - For **releases** (a drop in Drag over, or a press-flick-release in Menu),
   each wedge's sector reaches 64 px past the rim, to catch fast movements
   that overshoot. A plain **click** outside the rim still dismisses, in every
@@ -512,7 +531,7 @@ paths. A crash in a backend is a normal error, never a crash of the app.
 
 ## 9. Format matrix
 
-Targets per input, in wedge order (clockwise from 12 o'clock). The hint text
+Targets per input, in slot order (clockwise from 12 o'clock, section 9.8). The hint text
 is the second line on each wedge. Every pair here must be implemented and
 tested before it appears in the UI. Pairs from the rubric are all covered.
 
@@ -521,19 +540,19 @@ tested before it appears in the UI. Pairs from the rubric are all covered.
 Inputs: PNG, JPEG, WebP, AVIF, GIF, BMP, TIFF, HEIC/HEIF (read only), SVG
 (read only).
 
-| # | Target | Hint | Notes |
-|---|---|---|---|
-| 1 | JPEG | Photos, small | Quality from Preferences; transparency flattened on white |
-| 2 | PNG | Lossless | |
-| 3 | WebP | For the web | |
-| 4 | AVIF | Smallest | |
-| 5 | GIF | Animation | Animated input stays animated |
-| 6 | TIFF | Print | |
-| 7 | BMP | Legacy apps | |
-| 8 | PDF | Document | One page per image; several images dropped = one PDF |
+| Key | Slot | Target | Hint | Notes |
+|---|---|---|---|---|
+| 1 | 12 o'clock | JPEG | Photos, small | Quality from Preferences; transparency flattened on white |
+| 2 | 1:30 | AVIF | Smallest | |
+| 3 | 3 o'clock | PNG | Lossless | |
+| 4 | 4:30 | GIF | Animation | Animated input stays animated |
+| 5 | 6 o'clock | PDF | Document | One page per image; several images dropped = one PDF |
+| 6 | 7:30 | TIFF | Print | |
+| 7 | 9 o'clock | WebP | For the web | |
+| 8 | 10:30 | BMP | Legacy apps | |
 
-The input's own format is left out, so a PNG gets 7 wedges, HEIC and SVG get
-all 8. SVG is rasterised at its intrinsic size, minimum 1024 px on the long
+The input's own format is a notch, so a PNG shows 7 wedges and a notch at
+3 o'clock (mockup 12); HEIC and SVG show all 8. SVG is rasterised at its intrinsic size, minimum 1024 px on the long
 edge. EXIF orientation is applied, colour profiles kept, GPS removed when
 "Remove location from photos" is on (default).
 
@@ -541,13 +560,13 @@ edge. EXIF orientation is applied, colour profiles kept, GPS removed when
 
 Inputs: MP3, AAC/M4A, OGG/Opus, FLAC, WAV.
 
-| # | Target | Hint |
-|---|---|---|
-| 1 | MP3 | Plays anywhere |
-| 2 | M4A | Apple devices |
-| 3 | Opus | Small, modern (in .ogg) |
-| 4 | FLAC | Lossless |
-| 5 | WAV | Uncompressed |
+| Key | Slot | Target | Hint |
+|---|---|---|---|
+| 1 | 12 o'clock | MP3 | Plays anywhere |
+| 2 | 1:30 | Opus | Small, modern (in .ogg) |
+| 3 | 3 o'clock | M4A | Apple devices |
+| 4 | 6 o'clock | FLAC | Lossless |
+| 5 | 9 o'clock | WAV | Uncompressed |
 
 Tags and cover art are kept.
 
@@ -555,15 +574,15 @@ Tags and cover art are kept.
 
 Inputs: MP4, WebM, MKV, MOV.
 
-| # | Target | Hint |
-|---|---|---|
-| 1 | MP4 | Plays anywhere |
-| 2 | WebM | For the web |
-| 3 | MKV | Keeps all tracks |
-| 4 | MOV | Apple apps |
-| 5 | GIF | Short clip |
-| 6 | MP3 | Audio only |
-| 7 | M4A | Audio only |
+| Key | Slot | Target | Hint |
+|---|---|---|---|
+| 1 | 12 o'clock | MP4 | Plays anywhere |
+| 2 | 1:30 | WebM | For the web |
+| 3 | 3 o'clock | MKV | Keeps all tracks |
+| 4 | 4:30 | MOV | Apple apps |
+| 5 | 6 o'clock | GIF | Short clip |
+| 6 | 7:30 | M4A | Audio only |
+| 7 | 9 o'clock | MP3 | Audio only |
 
 Remuxing is used when the streams already fit the target (fast, lossless).
 GIF output is capped at 30 s, 15 fps and 640 px wide; longer videos show
@@ -572,12 +591,27 @@ options popover and in the success state.
 
 ### 9.4 Documents
 
-| Input | Targets (in order) |
-|---|---|
-| DOCX | PDF (Share, print) · Markdown (Plain text) · ODT (LibreOffice) |
-| ODT | DOCX (Microsoft Word) · PDF (Share, print) · Markdown (Plain text) |
-| Markdown (.md) | PDF (Share, print) · DOCX (Microsoft Word) · HTML (Web page) · ODT (LibreOffice) |
-| PDF | DOCX (Text, not layout) · PNG (One per page) · JPEG (One per page) |
+Text documents (DOCX, ODT, Markdown inputs) share one layout:
+
+| Key | Slot | Target | Hint | Offered for |
+|---|---|---|---|---|
+| 1 | 12 o'clock | DOCX | Microsoft Word | ODT, Markdown |
+| 2 | 1:30 | HTML | Web page | Markdown |
+| 3 | 3 o'clock | Markdown | Plain text | DOCX, ODT |
+| 4 | 6 o'clock | PDF | Share, print | DOCX, ODT, Markdown |
+| 5 | 9 o'clock | ODT | LibreOffice | DOCX, Markdown |
+
+So a DOCX shows Markdown, PDF and ODT with notches at 12 and 1:30 (mockup 04),
+and focus starts on PDF.
+
+PDF input has its own layout:
+
+| Key | Slot | Target | Hint |
+|---|---|---|---|
+| 1 | 12 o'clock | DOCX | Text, not layout |
+| 2 | 3 o'clock | PNG | One per page |
+| 3 | 6 o'clock | (PDF: always a notch) | |
+| 4 | 9 o'clock | JPEG | One per page |
 
 PDF → DOCX is labelled **Text, not layout**, because PDFs carry positioned
 text, not document structure. It promises the text in reading order and the
@@ -600,11 +634,12 @@ DOCX → Markdown extracts images into a `<stem> media/` folder next to the
 
 ### 9.5 Spreadsheets
 
-| Input | Targets (in order) |
-|---|---|
-| CSV | XLSX (Excel) · ODS (LibreOffice) · PDF (Print) |
-| XLSX, XLS | CSV (Plain data) · ODS (LibreOffice) · PDF (Print) |
-| ODS | XLSX (Excel) · CSV (Plain data) · PDF (Print) |
+| Key | Slot | Target | Hint | Offered for |
+|---|---|---|---|---|
+| 1 | 12 o'clock | XLSX | Excel | CSV, ODS |
+| 2 | 3 o'clock | CSV | Plain data | XLSX, XLS, ODS |
+| 3 | 6 o'clock | PDF | Print | CSV, XLSX, XLS, ODS |
+| 4 | 9 o'clock | ODS | LibreOffice | CSV, XLSX, XLS |
 
 CSV input: delimiter and encoding are detected (UTF-8, UTF-16, Windows-1252).
 CSV output is UTF-8 with a comma delimiter. Workbooks with several sheets give
@@ -622,7 +657,7 @@ one CSV per sheet in a folder (7.2). Formulas export their computed values.
 | Markdown → PDF, Markdown → HTML | 9.4 |
 | ODT ↔ DOCX | 9.4 |
 | CSV ↔ XLSX, CSV ↔ ODS, XLSX → PDF | 9.5 |
-| Images → PDF, PDF → images | 9.1 #8, 9.4 PDF→PNG/JPEG |
+| Images → PDF, PDF → images | 9.1 key 5, 9.4 PDF→PNG/JPEG |
 
 Detection uses content sniffing (magic bytes via `shared-mime-info`), not the
 extension. A mismatch (a PNG named `.jpg`) converts by its real type.
@@ -651,6 +686,21 @@ app ~6), and the Office extension is about 180 MB. The GNOME runtime is
 shared and not counted. If Office Support is removed, documents that need
 it show "Document support isn't installed" (section 8) and their wedges stay
 hidden. They are never shown greyed out.
+
+### 9.8 Fixed slots
+
+Every format has one place and one number key within its family, whatever
+the input, so practised users can flick and press without reading (research
+R1). The tables above are the slot maps. The rules:
+
+- Slots sit on an 8-point compass, 45° apart, numbered 1 to N clockwise from
+  12 o'clock within the family. The most common target is at 12 o'clock,
+  and PDF is at 6 o'clock in every family that offers it.
+- A target the input can't use, including its own format, leaves a notch
+  (5.1). The other wedges never move or resize to fill it, and the gaps in
+  the rim numbers are expected (a DOCX shows 3, 4, 5).
+- A slot map is part of the design. A new format gets a free slot in its
+  family; an existing slot never moves, so muscle memory survives updates.
 
 ## 10. Preferences and first run
 
@@ -802,12 +852,14 @@ Each line is a pass/fail check.
 4. E2: copy a file in Files, press the shortcut, Ctrl+V, then a number key
    converts. No mouse is used.
 5. Dropping or pasting each input type in section 9 shows exactly the listed
-   wedges, in order.
+   wedges, each at its slot angle with its slot number, and a notch in every
+   other slot of the family. A unit test checks that each format's centre
+   angle and number key are identical across all inputs of its family.
 6. Number keys convert; arrows, Tab, Home and End move; Esc and a click
    outside dismiss in every state.
 7. Orca speaks each line of 6.4 (recorded run). The ring never closes by
    itself.
-8. Screenshots of states 01–07 and mockups 09–11, light and dark, at 100%
+8. Screenshots of states 01–07 and mockups 09–12, light and dark, at 100%
    and 200% scale, compared with the mockups. Any visible difference over
    2 px is a defect.
 9. All text pairs ≥ 4.5:1 and graphics ≥ 3:1, including the focus ring, measured from those screenshots with
@@ -839,12 +891,13 @@ Each line is a pass/fail check.
     the JPEG wedge, and a JPEG is produced. Releasing on the hub goes to
     Menu.
 20. Hit-testing (unit test): every angle outside the hub maps to exactly
-    one wedge; a release at radius 250 on a wedge's angle selects it; a
+    one slot; a click on a notch does nothing, and a release on one in Drag
+    over goes to Menu; a release at radius 250 on a wedge's angle selects it; a
     click at radius 250 dismisses.
 21. A scripted press-flick-release toward wedge 8, starting 30 ms after the
     fan-out begins, selects wedge 8.
-22. Arrows: in Menu, ↓ selects the wedge nearest 6 o'clock (with 3
-    wedges, the 4 o'clock one). With 8 wedges, starting on 1, ↓ ↓ ↓ goes
+22. Arrows: in Menu, ↓ selects the wedge nearest 6 o'clock (for a
+    PDF, PNG at 3 o'clock). With 8 wedges, starting on 1, ↓ ↓ ↓ goes
     1 → 5 → 6 → 7 (never back to 5). With 2 to 8 wedges, repeated presses
     of any single arrow reach every wedge, diagonals included.
 23. Last choice: convert a HEIC to PNG; the next HEIC, pasted, then Enter,
@@ -854,15 +907,13 @@ Each line is a pass/fail check.
 25. WCAG 2.5.7: every action that can be done by dragging can also be done
     with single clicks (E2, E3). Tremor check: clicks with ±8 px simulated
     jitter at the wedge centres never select the wrong wedge.
-26. `flatpak-builder-lint`, `appstreamcli validate` and `cargo deny check`
+26. Magnetism (unit test): with a wedge highlighted, pointer jitter of ±6°
+    across its boundary never moves the highlight; a 10° move into the
+    neighbour does.
+27. `flatpak-builder-lint`, `appstreamcli validate` and `cargo deny check`
     pass.
 
 ## 15. Open items for the Build spike
-
-**Pending decision, not yet in this spec:** a fixed position and number key
-for every format within its family, with an empty notch where the file's
-own format would be (ergonomics research, R1). It waits for Dino's OK,
-because the notch is visible.
 
 These need a quick test on real GNOME before the design is final. Each has a
 fallback already designed, so none blocks Build from starting. Run them in

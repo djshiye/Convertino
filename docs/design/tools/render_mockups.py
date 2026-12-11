@@ -274,6 +274,61 @@ DOC_TARGETS = [
 ]
 
 
+# ---- Fixed slots (SPEC 9.8, research R1) ---------------------------------------------
+# Every family sits on one 8-point compass (0 = 12 o'clock, clockwise, 45 degree steps).
+# A format always keeps its angle and number key; formats not offered for the input,
+# including the input's own format, leave a notch: a faint empty slot, no label.
+SLOT_MAPS = {
+    "images": [(0, "JPEG", "Photos, small"), (45, "AVIF", "Smallest"), (90, "PNG", "Lossless"),
+               (135, "GIF", "Animation"), (180, "PDF", "Document"), (225, "TIFF", "Print"),
+               (270, "WebP", "For the web"), (315, "BMP", "Legacy apps")],
+    "documents": [(0, "DOCX", "Word"), (45, "HTML", "Web page"), (90, "Markdown", "Plain text"),
+                  (180, "PDF", "Share, print"), (270, "ODT", "LibreOffice")],
+}
+
+
+def slot_wedges(t, family, offered, active=None, focus=None, faded=None, numbers=False):
+    slots = SLOT_MAPS[family]
+    n = len(slots)
+    out = []
+    for i, (ang, name, sub) in enumerate(slots):
+        prev_ang = slots[i - 1][0] - (360 if i == 0 else 0)
+        next_ang = slots[(i + 1) % n][0] + (360 if i == n - 1 else 0)
+        a0 = (prev_ang + ang) / 2; a1 = (ang + next_ang) / 2
+        if name not in offered:
+            # Notch: keeps the ring whole but says "nothing here" without words.
+            out.append(f'<path d="{sector(a0, a1)}" fill="{t["wedge"]}" opacity="0.32" stroke="{t["surface"]}" '
+                       f'stroke-width="{GAP}" stroke-linejoin="round" aria-hidden="true"/>')
+            continue
+        is_active = (name == active)
+        fill = t["accent_strong"] if is_active else t["wedge"]
+        op = 0.38 if (faded is not None and name != faded) else 1.0
+        out.append(f'<g opacity="{op}" role="menuitem" aria-label="{name}">')
+        out.append(f'<path d="{sector(a0, a1)}" fill="{fill}" stroke="{t["surface"]}" stroke-width="{GAP}" '
+                   f'stroke-linejoin="round"/>')
+        if name == focus:
+            fr = sector(a0 + 1.6, a1 - 1.6, WEDGE_R1 + 5, WEDGE_R2 - 5)
+            out.append(f'<path d="{fr}" fill="none" stroke="{t["surface"]}" stroke-width="6" stroke-linejoin="round"/>')
+            out.append(f'<path d="{fr}" fill="none" stroke="{t["fg"]}" stroke-width="2" stroke-linejoin="round"/>')
+        # Label sits on the slot's compass angle, so it never moves between inputs.
+        lx, ly = pol((WEDGE_R1 + WEDGE_R2) / 2 + 2, ang)
+        fg = t["accent_fg"] if is_active else t["fg"]
+        fg2 = t["accent_fg"] if is_active else t["fg2"]
+        show_sub = is_active
+        out.append(text(lx, ly + (0 if show_sub else 5), name, 16, 700, fg))
+        if show_sub:
+            out.append(text(lx, ly + 16, sub, 12, 500, fg2))
+        if numbers:
+            nx, ny = pol((WEDGE_R2 + SURFACE_R) / 2, ang)
+            out.append(text(nx, ny + 4.5, str(i + 1), 12, 700, t["accent_text"] if is_active else t["fg2"]))
+        out.append("</g>")
+    return "".join(out)
+
+
+IMG_ALL = {"JPEG", "AVIF", "PNG", "GIF", "PDF", "TIFF", "WebP", "BMP"}
+DOCX_OFFERS = {"Markdown", "PDF", "ODT"}
+
+
 def frame(t, body, title):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
             f'role="img" aria-label="{title}"><title>{title}</title>' + backdrop(t) + body + "</svg>")
@@ -300,7 +355,7 @@ def drag_hub(t):
 
 def s_drag(t):
     inner = drag_hub(t)
-    body = (surface(t) + wedges(t, IMAGE_TARGETS)
+    body = (surface(t) + slot_wedges(t, "images", IMG_ALL)
             + hub(t, inner, fill=t["accent_tint"], stroke=t["accent"]) + corner_buttons(t)
             + hint_pill(t, [(["Esc"], "Cancel")]))
     return frame(t, body, "Drag over: image detected")
@@ -310,7 +365,7 @@ def s_menu_image(t):
     inner = (thumb(t, CX, CY - 22)
              + text(CX, CY + 14, "holiday.heic", 14, 700, t["fg"])
              + text(CX, CY + 31, "HEIC · 4.2 MB", 12, 500, t["fg2"]))
-    body = (surface(t) + wedges(t, IMAGE_TARGETS, active=0) + hub(t, inner) + corner_buttons(t)
+    body = (surface(t) + slot_wedges(t, "images", IMG_ALL, active="JPEG") + hub(t, inner) + corner_buttons(t)
             + hint_pill(t, [(["1–8"], "Convert"), (["←", "→"], "Move"), (["Esc"], "Close")]))
     return frame(t, body, "Menu: image formats, JPEG under pointer")
 
@@ -319,7 +374,7 @@ def s_menu_doc_kb(t):
     inner = (doc_thumb(t, CX, CY - 20)
              + text(CX, CY + 18, "Q4 report.docx", 14, 700, t["fg"])
              + text(CX, CY + 35, "Word · 380 KB", 12, 500, t["fg2"]))
-    body = (surface(t) + wedges(t, DOC_TARGETS, active=0, focus=0, numbers=True) + hub(t, inner) + corner_buttons(t)
+    body = (surface(t) + slot_wedges(t, "documents", DOCX_OFFERS, active="PDF", focus="PDF", numbers=True) + hub(t, inner) + corner_buttons(t)
             + hint_pill(t, [(["1–3"], "Convert"), (["←", "→"], "Move"), (["Esc"], "Close")]))
     return frame(t, body, "Menu: document formats, keyboard focus on PDF")
 
@@ -327,7 +382,7 @@ def s_menu_doc_kb(t):
 def s_converting(t):
     inner = (text(CX, CY + 2, "62%", 24, 700, t["fg"], extra='font-variant-numeric="tabular-nums"')
              + text(CX, CY + 22, "About 6 s left", 12, 500, t["fg2"]))
-    body = (surface(t) + wedges(t, IMAGE_TARGETS, active=0, faded=0, numbers=False)
+    body = (surface(t) + slot_wedges(t, "images", IMG_ALL, active="JPEG", faded="JPEG")
             + hub(t, inner, ring=0.62) + corner_buttons(t)
             + button(CX, CY + 132, 104, "Cancel", t)
             + hint_pill(t, [(["Esc"], "Cancel conversion")]))
@@ -465,7 +520,7 @@ def s_summon(t):
         op = 0.35 if n == "holiday.heic" else 1
         out.append(f'<g opacity="{op}">' + thumb(t, cx, cy, 72, 56) + text(cx, cy + 50, n, 12, 500, t["fg"]) + "</g>")
     # the ring, on top, under the pointer
-    ring = (surface(t) + wedges(t, IMAGE_TARGETS)
+    ring = (surface(t) + slot_wedges(t, "images", IMG_ALL)
             + hub(t, drag_hub(t), fill=t["accent_tint"], stroke=t["accent"])
             + corner_buttons(t) + hint_pill(t, [(["Esc"], "Cancel")]))
     out.append(f'<g transform="translate({dx},{dy})">{ring}</g>')
@@ -522,11 +577,21 @@ def s_large_error(t):
     return out
 
 
+def s_notch(t):
+    # A PNG input: PNG keeps its slot at 3 o'clock as an empty notch; everything else stays put.
+    inner = (thumb(t, CX, CY - 22)
+             + text(CX, CY + 14, "logo.png", 14, 700, t["fg"])
+             + text(CX, CY + 31, "PNG · 860 KB", 12, 500, t["fg2"]))
+    body = (surface(t) + slot_wedges(t, "images", IMG_ALL - {"PNG"}, active="PDF") + hub(t, inner))
+    return frame(t, body, "Menu: PNG input, its own format left as an empty notch at 3 o'clock")
+
+
 STATES = [
     ("01-idle", s_idle), ("02-drag-over", s_drag), ("03-menu-image", s_menu_image),
     ("04-menu-keyboard", s_menu_doc_kb), ("05-converting", s_converting),
     ("06-success", s_success), ("07-error", s_error), ("08-preferences", s_prefs), ("09-drag-and-summon", s_summon),
     ("10-long-name", s_long_name), ("11-large-text-error", s_large_error),
+    ("12-own-format-notch", s_notch),
 ]
 
 if __name__ == "__main__":
