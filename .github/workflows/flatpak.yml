@@ -56,6 +56,14 @@ jobs:
           (cd "$work" && flatpak run --filesystem="$work" --command=flatpak-builder-lint org.flatpak.Builder manifest "$APP_MANIFEST") > lint-manifest.json || true
           python3 -I build-aux/lint-check.py lint-manifest.json
 
+      - name: GNOME runtimes in the user installation
+        # The image's system copies sit in a lower overlay layer and can't
+        # be updated in place ("Invalid cross-device link") whenever Flathub
+        # has a newer build. Fresh user copies take precedence instead.
+        run: |
+          flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak --user install -y --noninteractive flathub org.gnome.Sdk//51 org.gnome.Platform//51
+
       - name: Build
         uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         with:
