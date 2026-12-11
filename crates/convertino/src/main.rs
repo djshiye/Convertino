@@ -3,10 +3,13 @@
 mod geometry;
 mod hub;
 mod model;
+mod portal;
 mod prefs;
 mod ring;
 #[cfg(feature = "screenshots")]
 mod screenshots;
+#[cfg(feature = "screenshots")]
+mod screenshots_prefs;
 mod settings;
 mod shortcut;
 mod stage;
@@ -25,10 +28,13 @@ pub const APP_ID: &str = "io.github.djshiye.Convertino";
 
 const HELP: &str = "Usage: convertino [OPTION] [FILE…]
 
-Open the Convertino ring, optionally with files loaded.
+Open the Convertino ring, optionally with files loaded. With no files and
+no option, open Preferences.
 
 Options:
   --toggle            Open the ring, or close it if it is open
+  --gapplication-service
+                      Run in the background with no window
   --set-up-shortcut   Set up the Super+Alt+C keyboard shortcut in GNOME
   --version           Show the version
   --help              Show this help";
@@ -67,22 +73,6 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
     let ring: Rc<RefCell<Option<ring::Ring>>> = Rc::default();
-
-    app.connect_startup(|app| {
-        let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("style.css"));
-        if let Some(display) = gtk::gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &css,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-        }
-        Engine::clean_stale(&settings::downloads());
-        // Stay resident with the window hidden, so the next open is instant.
-        std::mem::forget(app.hold());
-    });
-
     let get_ring = {
         let ring = ring.clone();
         move |app: &adw::Application| -> ring::Ring {
@@ -95,6 +85,44 @@ fn main() -> glib::ExitCode {
                 .clone()
         }
     };
+
+    app.connect_startup({
+        let get_ring = get_ring.clone();
+        move |app| {
+            let css = gtk::CssProvider::new();
+            css.load_from_string(include_str!("style.css"));
+            if let Some(display) = gtk::gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &css,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
+            }
+            Engine::clean_stale(&settings::downloads());
+            // Stay resident with the window hidden, so the next open is
+            // instant. This also holds for `--gapplication-service`, the
+            // autostart at login, which shows no window at all.
+            std::mem::forget(app.hold());
+
+            // "Open the ring now" in Preferences.
+            prefs::set_open_ring({
+                let app = app.clone();
+                let get_ring = get_ring.clone();
+                move || get_ring(&app).show(vec![])
+            });
+            // The global shortcut: the portal's `Activated` signal opens the
+            // ring with its activation token (design spec 13).
+            glib::spawn_future_local({
+                let app = app.clone();
+                let get_ring = get_ring.clone();
+                async move {
+                    portal::shared()
+                        .start(move |token| get_ring(&app).toggle_with_token(token.as_deref()))
+                        .await;
+                }
+            });
+        }
+    });
 
     let show = gio::SimpleAction::new("show", None);
     show.connect_activate({
@@ -110,34 +138,151 @@ fn main() -> glib::ExitCode {
     });
     app.add_action(&quit);
 
+    // From the app grid or Activities search, without arguments.
+    let prefs_window: Rc<RefCell<Option<adw::Window>>> = Rc::default();
+    let home = {
+        let prefs_window = prefs_window.clone();
+        move |app: &adw::Application| {
+            let mut settings = settings::Settings::load();
+            let first_run = !settings.welcomed;
+            if first_run {
+                settings.welcomed = true;
+                settings.save();
+            }
+            let win = prefs_window
+                .borrow_mut()
+                .get_or_insert_with(|| prefs::window(app, settings, |s| s.save()))
+                .clone();
+            win.present();
+            if first_run {
+                prefs::welcome(win.upcast_ref(), || {});
+            }
+        }
+    };
+    app.connect_activate({
+        let home = home.clone();
+        move |app| home(app)
+    });
+
     app.connect_command_line(move |app, cmd| {
-        let args = cmd.arguments();
         let mut toggle = false;
         let mut files = Vec::new();
-        for a in args.iter().skip(1) {
-            match a.to_str() {
-                Some("--toggle") => toggle = true,
-                Some(s) if s.starts_with("--") => {}
-                _ => {
+        for a in cmd.arguments().iter().skip(1) {
+            match classify(a.to_str()) {
+                Arg::Toggle => toggle = true,
+                Arg::Flag => {}
+                Arg::File => {
                     if let Some(p) = cmd.create_file_for_arg(a).path() {
                         files.push(p);
                     }
                 }
             }
         }
-        let r = get_ring(app);
         #[cfg(feature = "screenshots")]
-        if std::env::var_os("CONVERTINO_SCREENSHOTS").is_some() {
-            screenshots::run(r, app.clone());
-            return glib::ExitCode::SUCCESS;
+        {
+            if std::env::var_os("CONVERTINO_SCREENSHOTS").is_some() {
+                screenshots::run(get_ring(app), app.clone());
+                return glib::ExitCode::SUCCESS;
+            }
+            if std::env::var_os("CONVERTINO_SCREENSHOTS_PREFS").is_some() {
+                screenshots_prefs::run(app.clone());
+                return glib::ExitCode::SUCCESS;
+            }
         }
-        if toggle && files.is_empty() {
-            r.toggle();
-        } else {
-            r.show(files);
+        // GNOME hands the activation token of a custom shortcut or of a
+        // launcher to the command, so the ring can map focused.
+        let token = activation_token(cmd.platform_data().as_ref());
+        match launch(toggle, !files.is_empty()) {
+            Launch::Home => home(app),
+            Launch::Toggle => match token.as_deref() {
+                Some(t) => get_ring(app).toggle_with_token(Some(t)),
+                None => get_ring(app).toggle(),
+            },
+            Launch::Open => get_ring(app).show_with_token(files, token.as_deref()),
         }
         glib::ExitCode::SUCCESS
     });
 
     app.run()
+}
+
+/// What one command-line argument means.
+#[derive(Debug, PartialEq, Eq)]
+enum Arg {
+    Toggle,
+    /// An option we do not know; ignored.
+    Flag,
+    File,
+}
+
+fn classify(arg: Option<&str>) -> Arg {
+    match arg {
+        Some("--toggle") => Arg::Toggle,
+        Some(s) if s.starts_with("--") => Arg::Flag,
+        _ => Arg::File,
+    }
+}
+
+/// What a launch should do.
+#[derive(Debug, PartialEq, Eq)]
+enum Launch {
+    /// No file, no `--toggle`: first-run dialog, or Preferences.
+    Home,
+    /// `--toggle` alone.
+    Toggle,
+    /// Files (Open With), with or without `--toggle`.
+    Open,
+}
+
+fn launch(toggle: bool, has_files: bool) -> Launch {
+    match (toggle, has_files) {
+        (_, true) => Launch::Open,
+        (true, false) => Launch::Toggle,
+        (false, false) => Launch::Home,
+    }
+}
+
+/// The XDG activation token (or the older startup ID) in a launch's
+/// platform data.
+fn activation_token(platform_data: Option<&glib::Variant>) -> Option<String> {
+    let dict = glib::VariantDict::new(platform_data);
+    ["activation-token", "desktop-startup-id"]
+        .into_iter()
+        .find_map(|key| dict.lookup::<String>(key).ok().flatten())
+        .filter(|t| !t.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_are_classified() {
+        assert_eq!(classify(Some("--toggle")), Arg::Toggle);
+        assert_eq!(classify(Some("--gapplication-service")), Arg::Flag);
+        assert_eq!(classify(Some("/tmp/a.png")), Arg::File);
+        assert_eq!(classify(Some("-")), Arg::File);
+        assert_eq!(classify(None), Arg::File);
+    }
+
+    #[test]
+    fn launches_pick_the_right_screen() {
+        assert_eq!(launch(false, false), Launch::Home);
+        assert_eq!(launch(true, false), Launch::Toggle);
+        assert_eq!(launch(true, true), Launch::Open);
+        assert_eq!(launch(false, true), Launch::Open);
+    }
+
+    #[test]
+    fn token_comes_from_platform_data() {
+        assert_eq!(activation_token(None), None);
+        let d = glib::VariantDict::new(None);
+        d.insert("desktop-startup-id", "old");
+        assert_eq!(activation_token(Some(&d.end())).as_deref(), Some("old"));
+        d.insert("activation-token", "new");
+        assert_eq!(activation_token(Some(&d.end())).as_deref(), Some("new"));
+        let e = glib::VariantDict::new(None);
+        e.insert("activation-token", "");
+        assert_eq!(activation_token(Some(&e.end())), None);
+    }
 }
