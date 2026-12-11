@@ -290,3 +290,7 @@ mod tests {
         assert_eq!(safe_name(".."), "Converted");
     }
 }
+
+#[cfg(test)]
+#[path = "inproc_tests.rs"]
+mod inproc_tests;
