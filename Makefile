@@ -5,7 +5,17 @@ BIN = $(DESTDIR)$(PREFIX)/bin
 LIBEXEC = $(DESTDIR)$(PREFIX)/libexec
 SHARE = $(DESTDIR)$(PREFIX)/share
 
-.PHONY: build check install uninstall
+.PHONY: build check deps install uninstall
+
+# Print the install command for this computer. The package list lives in
+# build-aux/deps.sh, the one place the README and CI also read.
+deps:
+	@. /etc/os-release; \
+	case "$$ID $$ID_LIKE" in \
+	  *fedora*) echo "sudo dnf install $$(build-aux/deps.sh fedora)" ;; \
+	  *ubuntu*|*debian*) echo "sudo apt install $$(build-aux/deps.sh ubuntu)" ;; \
+	  *) echo "Unknown system. See build-aux/deps.sh for the package names." >&2; exit 1 ;; \
+	esac
 
 build:
 	cargo build --release --locked

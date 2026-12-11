@@ -1,0 +1,5 @@
+# Flathub linter findings that CI accepts, one per line: id, then the reason.
+# Anything else the linter reports as an error fails CI.
+
+finish-args-flatpak-spawn-access  Needed on purpose: each conversion runs in a throw-away sandbox started with `flatpak-spawn --sandbox` (design spec 11). Flathub wants this justified in the submission; see build-aux/README.md.
+appstream-screenshots-not-mirrored-in-ostree  Flathub mirrors screenshots itself when it builds. This CI build does not, so the check cannot pass here.
