@@ -26,7 +26,10 @@ image = { version = "0.25.9", default-features = false, features = ["png", "jpeg
 infer = { version = "0.22.0", default-features = false, features = ["std"] }
 resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 rust_xlsxwriter = { version = "0.105", default-features = false }
-rustix = { version = "1.1.6", features = ["fs", "param", "process"] }
+rustix = { version = "1.1.6", features = ["fs", "param", "process", "rand"] }
+landlock = "0.4.8"
+seccompiler = "0.5.0"
+libc = "0.2.191"
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 thiserror = "2.0.21"

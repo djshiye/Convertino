@@ -4,11 +4,16 @@
 //! `<out_dir>/result/` for multi-file results) and reports progress through
 //! a [`Reporter`].
 
+pub mod cli;
 mod document;
 mod image;
 mod media;
 mod pdf;
+pub mod probe;
+pub mod selftest;
 mod table;
+pub mod thumbnail;
+pub mod watchdog;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -20,7 +25,7 @@ use crate::protocol::{Message, RESULT_NAME, WorkerError};
 use crate::tools::{TOOL_DIRS, Tool, find_in};
 
 /// One conversion, as passed on the worker command line.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Job {
     /// Source format, as detected by the app.
     pub from: Format,
@@ -110,22 +115,26 @@ where
     }
 }
 
-/// A [`Command`] for `t` with quiet, input-less standard streams.
+/// A [`Command`] for `t` with quiet, input-less standard streams. With
+/// `CONVERTINO_DEBUG` set, its output goes to standard error, never to
+/// standard output, which carries the worker's messages.
 pub(crate) fn command(t: Tool) -> WResult<Command> {
     let mut c = Command::new(tool(t)?);
-    let debug = std::env::var_os("CONVERTINO_DEBUG").is_some();
     c.stdin(Stdio::null())
-        .stdout(if debug {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        })
-        .stderr(if debug {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        });
+        .stdout(debug_stream())
+        .stderr(debug_stream());
     Ok(c)
+}
+
+fn debug_stream() -> Stdio {
+    use std::os::fd::AsFd;
+    if std::env::var_os("CONVERTINO_DEBUG").is_none() {
+        return Stdio::null();
+    }
+    std::io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_or_else(|_| Stdio::null(), Stdio::from)
 }
 
 /// Checks that `path` is a non-empty regular file.

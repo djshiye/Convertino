@@ -30,6 +30,14 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
+    /// Whether there is a real video stream (not just cover art).
+    pub(crate) fn has_video(&self) -> bool {
+        self.video().next().is_some()
+    }
+    /// Stream index of the embedded cover art, if any.
+    pub(crate) fn cover_index(&self) -> Option<u32> {
+        self.covers().next().map(|s| s.index)
+    }
     fn video(&self) -> impl Iterator<Item = &Stream> {
         self.streams
             .iter()
@@ -88,7 +96,8 @@ pub(crate) fn parse_probe(json: &str) -> Option<Probe> {
     Some(Probe { duration, streams })
 }
 
-fn probe(job: &Job) -> WResult<Probe> {
+/// Runs ffprobe on `input`.
+pub(crate) fn probe_file(input: &std::path::Path) -> WResult<Probe> {
     let out = command(Tool::Ffprobe)?
         .args([
             "-v",
@@ -98,7 +107,7 @@ fn probe(job: &Job) -> WResult<Probe> {
             "-show_format",
             "-show_streams",
         ])
-        .arg(&job.input)
+        .arg(input)
         .stdout(Stdio::piped())
         .output()
         .map_err(|_| WorkerError::Missing(Tool::Ffprobe))?;
@@ -304,7 +313,7 @@ pub(crate) fn progress_seconds(line: &str) -> Option<f64> {
 
 /// Converts audio or video.
 pub fn convert(job: &Job, rep: &mut dyn Reporter) -> WResult {
-    let p = probe(job)?;
+    let p = probe_file(&job.input)?;
     let enc = encoders()?;
     let args = plan_args(job.from, job.to, &p, &enc)?;
     let out = job.result_file();

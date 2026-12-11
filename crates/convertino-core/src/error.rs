@@ -35,7 +35,8 @@ pub enum ConvertError {
     OutOfMemory,
     /// A helper program needed for this conversion is not installed.
     MissingTool(Tool),
-    /// Bubblewrap is missing or cannot create a sandbox.
+    /// No sandbox backend works (Flatpak, Bubblewrap or Landlock), so
+    /// nothing is run.
     SandboxUnavailable,
     /// The output folder cannot be written to.
     FolderNotWritable,
@@ -123,7 +124,8 @@ impl ConvertError {
                 )
             }
             ConvertError::SandboxUnavailable => {
-                "Install Bubblewrap (the \"bubblewrap\" package), then try again.".into()
+                "Install the \"bubblewrap\" package, or use the Flatpak version, then try again."
+                    .into()
             }
             ConvertError::FolderNotWritable => "Choose another place to save.".into(),
             ConvertError::Cancelled => "Nothing was saved.".into(),

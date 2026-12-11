@@ -43,7 +43,7 @@ fn pandoc_writer(f: Format) -> WResult<&'static str> {
 /// Runs Pandoc from `from` to `to`. Tries its own `--sandbox` mode first (no
 /// file or network access beyond the input) and falls back without it for
 /// builds that keep their templates outside the program, such as Debian's.
-/// Bubblewrap confines Pandoc either way.
+/// The sandbox confines Pandoc either way.
 fn run_pandoc(
     from: Format,
     to: Format,
@@ -57,7 +57,7 @@ fn run_pandoc(
 }
 
 /// Pandoc reading local files next to the input (pictures exported by
-/// Poppler). Only Bubblewrap confines it, since `--sandbox` would hide them.
+/// Poppler). Only the sandbox confines it, since `--sandbox` would hide them.
 pub(crate) fn pandoc_local(
     from: Format,
     to: Format,

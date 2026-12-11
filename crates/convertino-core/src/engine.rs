@@ -1,22 +1,25 @@
 //! Running a conversion: checks, the sandboxed worker, progress, cancel, and
-//! moving the result into place without overwriting anything.
+//! publishing the result without overwriting anything.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader};
+use std::io;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
+use crate::capability::{Capabilities, Capability};
 use crate::detect::detect;
 use crate::error::ConvertError;
 use crate::format::{Family, Format};
-use crate::naming::{clean_stem, move_into_place};
+use crate::job::{JobDir, clean_stale_jobs};
+use crate::naming::{candidate, clean_stem};
 use crate::plan::{Target, recipe, targets, tools_needed};
-use crate::protocol::{Message, RESULT_NAME, WorkerError};
-use crate::sandbox::{Limits, SandboxSpec};
+use crate::preview::{MAX_WIRE_BYTES, Preview, previewable};
+use crate::publish::{Copier, Found, OutputDir, Strategy, find_result, open_dir_at};
+use crate::run::{Output, RunError, run};
+use crate::sandbox::{Launch, Sandbox, SandboxKind, View, WorkerLimits};
 use crate::tools::ToolSet;
 
 /// A shared flag that asks a running conversion to stop.
@@ -64,29 +67,110 @@ pub struct Outcome {
 #[derive(Debug, Clone)]
 pub struct Engine {
     worker: PathBuf,
-    bwrap: Option<PathBuf>,
-    prlimit: Option<PathBuf>,
+    sandbox: Option<Sandbox>,
     tools: ToolSet,
+    caps: Arc<RwLock<Option<Capabilities>>>,
+    extra_env: Vec<(OsString, OsString)>,
 }
 
-const SYSTEM_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
+/// Safety limits for one conversion (design spec section 11).
+#[derive(Debug, Clone, Copy)]
+struct JobLimits {
+    max_input: u64,
+    worker: WorkerLimits,
+}
 
-fn find_system(name: &str) -> Option<PathBuf> {
-    SYSTEM_DIRS
-        .iter()
-        .map(|d| Path::new(d).join(name))
-        .find(|p| p.is_file())
+/// Media files are often huge and are streamed, so their size and time
+/// limits are generous; everything else gets 2 GB in and 10 minutes.
+fn limits_for(from: Format) -> JobLimits {
+    match from.family() {
+        Family::Audio | Family::Video => JobLimits {
+            max_input: 64 << 30,
+            worker: WorkerLimits {
+                file_size: 64 << 30,
+                memory: 2 << 30,
+                time: Duration::from_secs(6 * 3600),
+            },
+        },
+        _ => JobLimits {
+            max_input: 2 << 30,
+            worker: WorkerLimits {
+                file_size: 8 << 30,
+                memory: 2 << 30,
+                time: Duration::from_secs(600),
+            },
+        },
+    }
+}
+
+/// Previews get far less (design spec 5.6).
+const PREVIEW_LIMITS: WorkerLimits = WorkerLimits {
+    file_size: 256 << 20,
+    memory: 512 << 20,
+    time: Duration::from_secs(10),
+};
+
+/// Capability checks: generous, since LibreOffice may start cold.
+const PROBE_LIMITS: WorkerLimits = WorkerLimits {
+    file_size: 1 << 30,
+    memory: 2 << 30,
+    time: Duration::from_secs(120),
+};
+
+/// Name added to a result folder: "Report pages", "Budget sheets".
+fn folder_suffix(from: Format, to: Format) -> &'static str {
+    match (from, to.family()) {
+        (Format::Pdf, Family::Image) => " pages",
+        (_, Family::Table) => " sheets",
+        _ => "",
+    }
+}
+
+/// Maps a publishing failure to the error people see.
+fn publish_error(e: &io::Error) -> ConvertError {
+    match e.kind() {
+        io::ErrorKind::Interrupted => ConvertError::Cancelled,
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            ConvertError::FolderNotWritable
+        }
+        io::ErrorKind::InvalidData => ConvertError::Failed,
+        k => ConvertError::Io(k),
+    }
 }
 
 impl Engine {
-    /// An engine using the worker at `worker` and the tools installed now.
+    /// An engine using the worker at `worker`, the tools installed now and
+    /// the first sandbox backend that works here.
     pub fn new(worker: PathBuf) -> Self {
+        let sandbox = Sandbox::choose(&worker);
+        Self::with(worker, sandbox)
+    }
+
+    /// An engine using exactly backend `kind`, or no sandbox at all if it
+    /// doesn't work here. For tests and diagnostics; [`Engine::new`] picks
+    /// the best backend by itself.
+    pub fn with_backend(worker: PathBuf, kind: SandboxKind) -> Self {
+        let sandbox = Sandbox::probe(kind, &worker);
+        Self::with(worker, sandbox)
+    }
+
+    fn with(worker: PathBuf, sandbox: Option<Sandbox>) -> Self {
         Engine {
             worker,
-            bwrap: find_system("bwrap"),
-            prlimit: find_system("prlimit"),
+            sandbox,
             tools: ToolSet::detect(),
+            caps: Arc::new(RwLock::new(None)),
+            extra_env: Vec::new(),
         }
+    }
+
+    /// Adds an environment variable for the sandboxed worker. Only meant
+    /// for tests (such as hiding a decoder plugin); nothing else from the
+    /// app's environment reaches the worker.
+    #[doc(hidden)]
+    pub fn with_worker_env(mut self, key: &str, value: &str) -> Self {
+        self.extra_env.push((key.into(), value.into()));
+        self
     }
 
     /// Finds the worker: next to the running program, then in libexec.
@@ -119,14 +203,137 @@ impl Engine {
         &self.tools
     }
 
-    /// Whether conversions can run at all (Bubblewrap and the worker exist).
+    /// Whether conversions can run at all (a sandbox works and the worker
+    /// exists).
     pub fn sandbox_ready(&self) -> bool {
-        self.bwrap.is_some() && self.worker.is_file()
+        self.sandbox.is_some() && self.worker.is_file()
     }
 
-    /// The conversions offered for `from`.
+    /// The sandbox backend conversions run in, or `None` if none works
+    /// here (then every conversion fails with
+    /// [`ConvertError::SandboxUnavailable`]).
+    pub fn sandbox_kind(&self) -> Option<SandboxKind> {
+        self.sandbox.as_ref().map(Sandbox::kind)
+    }
+
+    /// The conversions offered for `from`. Once
+    /// [`Engine::probe_capabilities`] has run, pairs whose converter failed
+    /// its check are left out.
     pub fn targets(&self, from: Format) -> Vec<Target> {
-        targets(from, &self.tools)
+        let all = targets(from, &self.tools);
+        match self.capabilities() {
+            Some(c) => all
+                .into_iter()
+                .filter(|t| c.allows(from, t.format))
+                .collect(),
+            None => all,
+        }
+    }
+
+    /// The cached results of [`Engine::probe_capabilities`], if it ran.
+    pub fn capabilities(&self) -> Option<Capabilities> {
+        self.caps.read().ok().and_then(|c| c.clone())
+    }
+
+    /// Checks, inside the sandbox, what each installed converter can really
+    /// do, by converting tiny embedded samples. Blocks for a few seconds
+    /// (LibreOffice is the slowest), so call it on a background thread at
+    /// start-up. The result is cached and shared by clones of this engine.
+    pub fn probe_capabilities(&self) -> Capabilities {
+        let mut report = Capabilities::default();
+        let mut queue = Vec::new();
+        for c in Capability::all() {
+            if self.sandbox.is_none() || self.tools.first_missing(c.tools()).is_some() {
+                report.skipped.push(c);
+            } else {
+                queue.push(c);
+            }
+        }
+        let queue = std::sync::Mutex::new(queue);
+        let results = std::sync::Mutex::new(Vec::new());
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 6));
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    loop {
+                        let next = queue.lock().ok().and_then(|mut q| q.pop());
+                        let Some(c) = next else { break };
+                        let ok = self.probe_one(c);
+                        if let Ok(mut r) = results.lock() {
+                            r.push((c, ok));
+                        }
+                    }
+                });
+            }
+        });
+        for (c, ok) in results.into_inner().unwrap_or_default() {
+            if ok {
+                report.passed.push(c);
+            } else {
+                report.failed.push(c);
+            }
+        }
+        if let Ok(mut cache) = self.caps.write() {
+            *cache = Some(report.clone());
+        }
+        report
+    }
+
+    fn probe_one(&self, c: Capability) -> bool {
+        let args = |_: &View| vec!["probe".into(), c.id().into()];
+        self.run_job(
+            None,
+            PROBE_LIMITS,
+            &args,
+            Output::Lines,
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .is_ok()
+    }
+
+    /// Starts the worker in a fresh job folder and waits for it. Returns the
+    /// job folder (still holding the result) and the worker's raw output.
+    fn run_job(
+        &self,
+        input: Option<(&Path, Format)>,
+        limits: WorkerLimits,
+        args: &dyn Fn(&View) -> Vec<OsString>,
+        output: Output,
+        on_progress: &mut dyn FnMut(f32),
+        cancel: &CancelToken,
+    ) -> Result<(JobDir, Vec<u8>), RunError> {
+        let sandbox = self.sandbox.as_ref().ok_or(RunError::Sandbox)?;
+        if !self.worker.is_file() {
+            return Err(RunError::Sandbox);
+        }
+        let job = JobDir::create().map_err(|_| RunError::Sandbox)?;
+        let name = input.map(|(_, f)| format!("input.{}", f.extension()));
+        let mut staging = crate::sandbox::Staging::Bind;
+        if let (Some((path, _)), Some(name)) = (input, &name) {
+            staging = sandbox.staging_for(path);
+            sandbox
+                .stage(staging, &job, path, name)
+                .map_err(|_| RunError::Crashed)?;
+        }
+        let view = sandbox.view(job.path(), name.as_deref().unwrap_or("none"));
+        let launch = Launch {
+            worker: &self.worker,
+            job: job.path(),
+            input: input.zip(name.as_deref()).map(|((p, _), n)| (p, n)),
+            staging,
+            limits,
+            env: &self.extra_env,
+            args: args(&view),
+        };
+        let bytes = run(
+            sandbox.command(&launch),
+            output,
+            limits,
+            on_progress,
+            cancel,
+        )?;
+        Ok((job, bytes))
     }
 
     /// Converts `req.input` to `req.to`. Blocks until done; call it off the UI
@@ -140,19 +347,21 @@ impl Engine {
         let input = std::fs::canonicalize(&req.input)?;
         let from = detect(&input)?;
         let to = req.to;
-        let recipe = recipe(from, to).ok_or(ConvertError::Unsupported { from, to })?;
+        let unsupported = ConvertError::Unsupported { from, to };
+        if recipe(from, to).is_none() {
+            return Err(unsupported);
+        }
         if let Some(t) = self.tools.first_missing(&tools_needed(from, to)) {
             return Err(ConvertError::MissingTool(t));
         }
-        let bwrap = self
-            .bwrap
-            .as_deref()
-            .ok_or(ConvertError::SandboxUnavailable)?;
-        if !self.worker.is_file() {
+        if self.capabilities().is_some_and(|c| !c.allows(from, to)) {
+            return Err(unsupported);
+        }
+        if !self.sandbox_ready() {
             return Err(ConvertError::SandboxUnavailable);
         }
-        let size = std::fs::metadata(&input)?.len();
-        if size > limits_for(from).max_input {
+        let lim = limits_for(from);
+        if std::fs::metadata(&input)?.len() > lim.max_input {
             return Err(ConvertError::TooLarge);
         }
         let folder = match &req.folder {
@@ -162,320 +371,158 @@ impl Engine {
                 .map(Path::to_path_buf)
                 .ok_or(ConvertError::NotAFile)?,
         };
-        let work = tempfile::Builder::new()
-            .prefix(".convertino-")
-            .tempdir_in(&folder)
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
-                    ConvertError::FolderNotWritable
-                }
-                k => ConvertError::Io(k),
-            })?;
-        let stem = clean_stem(&req.input);
-        let input_name = format!("input.{}", from.extension());
-        let worker_args: Vec<OsString> = vec![
-            from.id().into(),
-            to.id().into(),
-            crate::sandbox::in_path(&input_name).into_os_string(),
-            crate::sandbox::OUT_DIR.into(),
-            stem.clone().into(),
-        ];
-        let spec = SandboxSpec {
-            bwrap,
-            prlimit: self.prlimit.as_deref(),
-            worker: &self.worker,
-            input: &input,
-            input_name: &input_name,
-            out_dir: work.path(),
-            worker_args,
-            limits: Limits {
-                file_size: limits_for(from).max_output,
-            },
-        };
-        let _ = recipe;
-        let lim = limits_for(from);
-        run_worker(bwrap, &spec.args(), lim, on_progress, cancel)
-            .map_err(|e| e.into_error(from, to))?;
-
-        let (produced, is_folder) = find_result(work.path(), to)?;
-        sync_tree(&produced)?;
-        let (name, ext) = if is_folder {
-            (format!("{stem}{}", folder_suffix(from, to)), "")
-        } else {
-            (stem.clone(), to.extension())
-        };
-        let output = move_into_place(&produced, &folder, &name, ext).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::PermissionDenied {
-                ConvertError::FolderNotWritable
-            } else {
-                ConvertError::from(e)
-            }
-        })?;
-        if let Ok(dir) = std::fs::File::open(&folder) {
-            let _ = dir.sync_all();
+        let out = OutputDir::open(&folder).map_err(|e| publish_error(&e))?;
+        if !out.writable() {
+            return Err(ConvertError::FolderNotWritable);
         }
+        let stem = clean_stem(&req.input);
+        let args = |v: &View| -> Vec<OsString> {
+            vec![
+                "convert".into(),
+                from.id().into(),
+                to.id().into(),
+                v.input.clone().into_os_string(),
+                v.out.clone().into_os_string(),
+                stem.clone().into(),
+            ]
+        };
+        // The conversion is 95% of the bar; copying the result the rest.
+        let (job, _) = self
+            .run_job(
+                Some((&input, from)),
+                lim.worker,
+                &args,
+                Output::Lines,
+                &mut |p| on_progress(p * 0.95),
+                cancel,
+            )
+            .map_err(|e| e.into_error(from, to))?;
+        let (name, is_folder) = Self::publish(&job, &out, &stem, from, to, on_progress, cancel)?;
         on_progress(1.0);
         Ok(Outcome {
-            output,
+            output: folder.join(name),
             is_folder,
             from,
         })
     }
 
-    /// Removes work folders left in `folder` by conversions that were cut
-    /// short (power loss, crash). Only `.convertino-*` folders older than an
-    /// hour are touched, so a running conversion is never disturbed.
+    /// Copies the result out of `job` into `out` (design spec 11.1).
+    fn publish(
+        job: &JobDir,
+        out: &OutputDir,
+        stem: &str,
+        from: Format,
+        to: Format,
+        on_progress: &mut dyn FnMut(f32),
+        cancel: &CancelToken,
+    ) -> Result<(String, bool), ConvertError> {
+        let failed = |_| ConvertError::Failed;
+        let job_fd =
+            open_dir_at(rustix::fs::CWD.as_fd(), job.path().as_os_str()).map_err(failed)?;
+        let out_fd = open_dir_at(job_fd.as_fd(), "out".as_ref()).map_err(failed)?;
+        let found = find_result(out_fd.as_fd(), to.extension()).map_err(failed)?;
+        let mut report = |done: u64, total: u64| {
+            on_progress(0.95 + 0.05 * (done as f32 / total.max(1) as f32));
+            !cancel.is_cancelled()
+        };
+        let result = match found {
+            Found::File(mut f) => {
+                let total = f.metadata().map_or(0, |m| m.len());
+                let names = |n| candidate(stem, to.extension(), n);
+                out.publish_file(
+                    &mut f,
+                    &names,
+                    &mut Copier::new(total, &mut report),
+                    Strategy::Rename,
+                )
+                .map(|n| (n, false))
+            }
+            Found::Folder(dir) => {
+                let (total, _) =
+                    crate::publish::plain_folder_size(dir.as_fd(), 0).map_err(failed)?;
+                let base = format!("{stem}{}", folder_suffix(from, to));
+                let names = |n| candidate(&base, "", n);
+                out.publish_folder(dir.as_fd(), &names, &mut Copier::new(total, &mut report))
+                    .map(|n| (n, true))
+            }
+        };
+        result.map_err(|e| publish_error(&e))
+    }
+
+    /// Makes a small preview of `input` in the sandbox (design spec 5.6):
+    /// pictures, a video frame at 10% of its length, a PDF's first page, or
+    /// an audio file's cover art. `None` for other files, or if the job
+    /// fails, runs out of its 10 seconds or 512 MB, or is cancelled; a
+    /// preview is optional. Blocks; call it off the UI thread.
+    pub fn preview(&self, input: &Path, cancel: &CancelToken) -> Option<Preview> {
+        let input = std::fs::canonicalize(input).ok()?;
+        let from = detect(&input).ok()?;
+        if !previewable(from) {
+            return None;
+        }
+        let decoder = match from {
+            Format::Heic => Some(Capability::HeicDecode),
+            Format::Avif => Some(Capability::AvifDecode),
+            _ => None,
+        };
+        if let (Some(d), Some(c)) = (decoder, self.capabilities())
+            && c.failed.contains(&d)
+        {
+            return None;
+        }
+        let args = |v: &View| -> Vec<OsString> {
+            vec![
+                "thumbnail".into(),
+                from.id().into(),
+                v.input.clone().into_os_string(),
+            ]
+        };
+        let (_job, bytes) = self
+            .run_job(
+                Some((&input, from)),
+                PREVIEW_LIMITS,
+                &args,
+                Output::Binary(MAX_WIRE_BYTES),
+                &mut |_| {},
+                cancel,
+            )
+            .ok()?;
+        Preview::from_wire(&bytes)
+    }
+
+    /// Runs a confinement self-test in the sandbox (see
+    /// `worker::selftest`), with the usual job limits. `Ok(true)` means the
+    /// action worked, `Ok(false)` that it was refused, and an error that
+    /// the job itself failed (such as being stopped for memory). For the
+    /// test suite.
+    #[doc(hidden)]
+    pub fn selftest(&self, args: &[OsString]) -> Result<bool, ConvertError> {
+        let mut all: Vec<OsString> = vec!["selftest".into()];
+        all.extend_from_slice(args);
+        let build = |_: &View| all.clone();
+        match self.run_job(
+            None,
+            limits_for(Format::Png).worker,
+            &build,
+            Output::Lines,
+            &mut |_| {},
+            &CancelToken::new(),
+        ) {
+            Ok(_) => Ok(true),
+            Err(RunError::Worker(crate::protocol::WorkerError::Failed)) => Ok(false),
+            Err(e) => Err(e.into_error(Format::Png, Format::Png)),
+        }
+    }
+
+    /// Removes what conversions that were cut short (crash, power loss)
+    /// left behind: partial files in `folder`, and job folders in the cache
+    /// that no running job holds.
     pub fn clean_stale(folder: &Path) {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let stale = e.file_name().to_string_lossy().starts_with(".convertino-")
-                && e.file_type().is_ok_and(|t| t.is_dir())
-                && e.metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > Duration::from_secs(3600));
-            if stale {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
+        if let Ok(dir) = OutputDir::open(folder) {
+            dir.clean_partials();
         }
+        clean_stale_jobs();
     }
-}
-
-/// Name added to a result folder: "Report pages", "Budget sheets".
-fn folder_suffix(from: Format, to: Format) -> &'static str {
-    match (from, to.family()) {
-        (Format::Pdf, Family::Image) => " pages",
-        (_, Family::Table) => " sheets",
-        _ => "",
-    }
-}
-
-/// Flushes a result file, or every file in a result folder, to disk.
-fn sync_tree(path: &Path) -> Result<(), ConvertError> {
-    if path.is_dir() {
-        for e in std::fs::read_dir(path)? {
-            sync_tree(&e?.path())?;
-        }
-        Ok(())
-    } else {
-        std::fs::File::open(path)?
-            .sync_all()
-            .map_err(ConvertError::from)
-    }
-}
-
-/// Safety limits for one conversion (design spec section 11).
-#[derive(Debug, Clone, Copy)]
-struct JobLimits {
-    max_input: u64,
-    max_output: u64,
-    max_memory: u64,
-    max_time: Duration,
-}
-
-/// Media files are often huge and are streamed, so their size and time
-/// limits are generous; everything else gets 2 GB in and 10 minutes.
-fn limits_for(from: Format) -> JobLimits {
-    match from.family() {
-        Family::Audio | Family::Video => JobLimits {
-            max_input: 64 << 30,
-            max_output: 64 << 30,
-            max_memory: 2 << 30,
-            max_time: Duration::from_secs(6 * 3600),
-        },
-        _ => JobLimits {
-            max_input: 2 << 30,
-            max_output: 8 << 30,
-            max_memory: 2 << 30,
-            max_time: Duration::from_secs(600),
-        },
-    }
-}
-
-enum RunError {
-    Worker(WorkerError),
-    Cancelled,
-    TimedOut,
-    OutOfMemory,
-    Sandbox,
-    Crashed,
-}
-
-impl RunError {
-    fn into_error(self, from: Format, to: Format) -> ConvertError {
-        match self {
-            RunError::Worker(e) => e.into_convert_error(from, to),
-            RunError::Cancelled => ConvertError::Cancelled,
-            RunError::TimedOut => ConvertError::TimedOut,
-            RunError::OutOfMemory => ConvertError::OutOfMemory,
-            RunError::Sandbox => ConvertError::SandboxUnavailable,
-            RunError::Crashed => ConvertError::Failed,
-        }
-    }
-}
-
-fn run_worker(
-    bwrap: &Path,
-    args: &[OsString],
-    lim: JobLimits,
-    on_progress: &mut dyn FnMut(f32),
-    cancel: &CancelToken,
-) -> Result<(), RunError> {
-    let debug = std::env::var_os("CONVERTINO_DEBUG").is_some();
-    let mut child = Command::new(bwrap)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(if debug {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        })
-        .spawn()
-        .map_err(|_| RunError::Sandbox)?;
-    let Some(stdout) = child.stdout.take() else {
-        kill(&mut child);
-        return Err(RunError::Sandbox);
-    };
-    let (tx, rx) = mpsc::channel::<Message>();
-    let reader = std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if let Some(m) = Message::parse(&line)
-                && tx.send(m).is_err()
-            {
-                break;
-            }
-        }
-    });
-    let started = Instant::now();
-    let mut last_memory_check = started;
-    let mut done = false;
-    let mut failure: Option<WorkerError> = None;
-    let result = loop {
-        match rx.recv_timeout(Duration::from_millis(40)) {
-            Ok(Message::Progress(p)) => on_progress(p),
-            Ok(Message::Done) => done = true,
-            Ok(Message::Error(e)) => failure = Some(e),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // Output closed: the worker is exiting. Wait for its status.
-                let status = child.wait();
-                break match (status, failure, done) {
-                    (_, Some(e), _) => Err(RunError::Worker(e)),
-                    (Ok(s), None, true) if s.success() => Ok(()),
-                    // bwrap itself reports setup failures with status 1 and no output.
-                    (Ok(s), None, false)
-                        if s.code() == Some(1) && started.elapsed() < Duration::from_secs(2) =>
-                    {
-                        Err(RunError::Sandbox)
-                    }
-                    _ => Err(RunError::Crashed),
-                };
-            }
-        }
-        if cancel.is_cancelled() {
-            kill(&mut child);
-            break Err(RunError::Cancelled);
-        }
-        if started.elapsed() > lim.max_time {
-            kill(&mut child);
-            break Err(RunError::TimedOut);
-        }
-        if last_memory_check.elapsed() >= Duration::from_millis(200) {
-            last_memory_check = Instant::now();
-            if tree_rss(child.id()) > lim.max_memory {
-                kill(&mut child);
-                break Err(RunError::OutOfMemory);
-            }
-        }
-    };
-    let _ = reader.join();
-    result
-}
-
-/// Resident memory of a process and all its descendants, in bytes, read
-/// from `/proc`. Address-space limits are not used because FFmpeg and
-/// LibreOffice reserve far more virtual memory than they touch.
-fn tree_rss(root: u32) -> u64 {
-    let page = rustix::param::page_size() as u64;
-    let mut total = 0;
-    let mut stack = vec![root];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(pid) = stack.pop() {
-        if !seen.insert(pid) || seen.len() > 4096 {
-            continue;
-        }
-        if let Ok(statm) = std::fs::read_to_string(format!("/proc/{pid}/statm")) {
-            let pages: u64 = statm
-                .split_whitespace()
-                .nth(1)
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
-            total += pages * page;
-        }
-        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-            continue;
-        };
-        for t in tasks.flatten() {
-            if let Ok(children) = std::fs::read_to_string(t.path().join("children")) {
-                stack.extend(
-                    children
-                        .split_whitespace()
-                        .filter_map(|c| c.parse::<u32>().ok()),
-                );
-            }
-        }
-    }
-    total
-}
-
-fn kill(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Finds and checks what the worker produced. Symlinks, special files and
-/// empty results are rejected, so nothing odd lands in the person's folder.
-fn find_result(work: &Path, to: Format) -> Result<(PathBuf, bool), ConvertError> {
-    let file = work.join(format!("{RESULT_NAME}.{}", to.extension()));
-    let dir = work.join(RESULT_NAME);
-    if let Ok(meta) = std::fs::symlink_metadata(&file) {
-        return if meta.is_file() && meta.len() > 0 {
-            Ok((file, false))
-        } else {
-            Err(ConvertError::Failed)
-        };
-    }
-    let meta = std::fs::symlink_metadata(&dir).map_err(|_| ConvertError::Failed)?;
-    if meta.is_dir() && folder_is_plain(&dir, 0)? {
-        Ok((dir, true))
-    } else {
-        Err(ConvertError::Failed)
-    }
-}
-
-/// True when `dir` holds at least one file, and only regular
-/// files and folders (two levels deep at most).
-fn folder_is_plain(dir: &Path, depth: u32) -> Result<bool, ConvertError> {
-    let mut any = false;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let ft = entry.file_type()?;
-        if ft.is_file() {
-            any = true;
-        } else if ft.is_dir() && depth < 2 {
-            if !folder_is_plain(&entry.path(), depth + 1)? {
-                return Ok(false);
-            }
-        } else {
-            return Ok(false);
-        }
-    }
-    Ok(any)
 }
 
 #[cfg(test)]
@@ -492,70 +539,49 @@ mod tests {
     }
 
     #[test]
-    fn result_checks_reject_symlinks_and_empties() {
-        let d = tempfile::tempdir().unwrap();
+    fn engine_without_worker_is_not_ready() {
+        let e = Engine::new(PathBuf::from("/nonexistent/worker"));
+        assert!(!e.sandbox_ready());
         assert_eq!(
-            find_result(d.path(), Format::Png),
-            Err(ConvertError::Failed)
+            e.preview(Path::new("/nonexistent"), &CancelToken::new()),
+            None
         );
-        std::fs::write(d.path().join("result.png"), b"").unwrap();
         assert_eq!(
-            find_result(d.path(), Format::Png),
-            Err(ConvertError::Failed)
-        );
-        std::fs::write(d.path().join("result.png"), b"x").unwrap();
-        assert!(!find_result(d.path(), Format::Png).unwrap().1);
-
-        let d = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", d.path().join("result.png")).unwrap();
-        assert_eq!(
-            find_result(d.path(), Format::Png),
-            Err(ConvertError::Failed)
-        );
-
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir(d.path().join("result")).unwrap();
-        assert_eq!(
-            find_result(d.path(), Format::Png),
-            Err(ConvertError::Failed)
-        );
-        std::fs::write(d.path().join("result/page-1.png"), b"x").unwrap();
-        assert!(find_result(d.path(), Format::Png).unwrap().1);
-        std::os::unix::fs::symlink("/etc", d.path().join("result/link")).unwrap();
-        assert_eq!(
-            find_result(d.path(), Format::Png),
-            Err(ConvertError::Failed)
+            e.selftest(&["confined".into()]),
+            Err(ConvertError::SandboxUnavailable)
         );
     }
 
     #[test]
-    fn measures_own_memory() {
-        let rss = tree_rss(std::process::id());
-        assert!(rss > 1 << 20 && rss < 4 << 30, "{rss}");
-    }
-
-    #[test]
-    fn stale_work_folders_are_removed() {
+    fn stale_partials_are_removed() {
         let d = tempfile::tempdir().unwrap();
-        let old = d.path().join(".convertino-old");
-        let fresh = d.path().join(".convertino-fresh");
-        std::fs::create_dir(&old).unwrap();
-        std::fs::create_dir(&fresh).unwrap();
-        let past = std::time::SystemTime::now() - Duration::from_secs(7200);
-        std::fs::File::open(&old)
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
+        std::fs::write(d.path().join(".a.png.convertino-partial-xyz"), b"x").unwrap();
         std::fs::write(d.path().join("keep.txt"), b"x").unwrap();
         Engine::clean_stale(d.path());
-        assert!(!old.exists());
-        assert!(fresh.exists());
+        assert!(!d.path().join(".a.png.convertino-partial-xyz").exists());
         assert!(d.path().join("keep.txt").exists());
     }
 
     #[test]
-    fn engine_without_worker_is_not_ready() {
-        let e = Engine::new(PathBuf::from("/nonexistent/worker"));
-        assert!(!e.sandbox_ready());
+    fn publishing_errors_are_plain() {
+        let e = |k| publish_error(&io::Error::from(k));
+        assert_eq!(e(io::ErrorKind::Interrupted), ConvertError::Cancelled);
+        assert_eq!(
+            e(io::ErrorKind::PermissionDenied),
+            ConvertError::FolderNotWritable
+        );
+        assert_eq!(
+            e(io::ErrorKind::ReadOnlyFilesystem),
+            ConvertError::FolderNotWritable
+        );
+        assert_eq!(e(io::ErrorKind::InvalidData), ConvertError::Failed);
+        assert_eq!(
+            e(io::ErrorKind::StorageFull),
+            ConvertError::Io(io::ErrorKind::StorageFull)
+        );
+        assert_eq!(folder_suffix(Format::Pdf, Format::Png), " pages");
+        assert_eq!(folder_suffix(Format::Xlsx, Format::Csv), " sheets");
+        assert_eq!(folder_suffix(Format::Docx, Format::Markdown), "");
+        assert!(limits_for(Format::Mp4).max_input > limits_for(Format::Png).max_input);
     }
 }
