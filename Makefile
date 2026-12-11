@@ -25,6 +25,7 @@ check:
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	desktop-file-validate data/$(APP_ID).desktop
+	glib-compile-schemas --strict --dry-run data
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 
 install:
@@ -32,10 +33,15 @@ install:
 	install -Dm755 target/release/convertino-worker $(LIBEXEC)/convertino-worker
 	install -Dm644 data/$(APP_ID).desktop $(SHARE)/applications/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).metainfo.xml $(SHARE)/metainfo/$(APP_ID).metainfo.xml
+	install -Dm644 data/$(APP_ID).gschema.xml $(SHARE)/glib-2.0/schemas/$(APP_ID).gschema.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(SHARE)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg $(SHARE)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
+	@# Packagers and flatpak-builder compile the schemas themselves.
+	@if [ -z "$(DESTDIR)" ]; then glib-compile-schemas $(SHARE)/glib-2.0/schemas; fi
 
 uninstall:
 	rm -f $(BIN)/convertino $(LIBEXEC)/convertino-worker
 	rm -f $(SHARE)/applications/$(APP_ID).desktop $(SHARE)/metainfo/$(APP_ID).metainfo.xml
+	rm -f $(SHARE)/glib-2.0/schemas/$(APP_ID).gschema.xml
+	@if [ -z "$(DESTDIR)" ] && [ -d $(SHARE)/glib-2.0/schemas ]; then glib-compile-schemas $(SHARE)/glib-2.0/schemas; fi
 	rm -f $(SHARE)/icons/hicolor/scalable/apps/$(APP_ID).svg $(SHARE)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
