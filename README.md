@@ -44,7 +44,7 @@ Fedora:
 
 Ubuntu or Debian:
 
-    sudo apt install libgtk-4-dev libadwaita-1-dev bubblewrap ffmpeg pandoc libreoffice-writer libreoffice-calc poppler-utils libheif-examples
+    sudo apt install libgtk-4-dev libadwaita-1-dev bubblewrap ffmpeg pandoc libreoffice-writer libreoffice-calc poppler-utils libheif-examples libheif-plugin-aomenc libheif-plugin-dav1d
 
 Then:
 

@@ -37,6 +37,7 @@ jobs:
             libgtk-4-dev libadwaita-1-dev bubblewrap ffmpeg pandoc \
             libreoffice-writer-nogui libreoffice-calc-nogui poppler-utils \
             libheif-examples libheif-plugin-x265 libheif-plugin-libde265 \
+            libheif-plugin-aomenc libheif-plugin-dav1d \
             desktop-file-utils appstream
           # Ubuntu 24.04 runners block unprivileged user namespaces, which
           # Bubblewrap needs. This changes the CI runner only, not the app.
