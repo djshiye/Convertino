@@ -1,0 +1,76 @@
+/* Convertino: named libadwaita colours only, so dark mode, accent colours
+   and high contrast all follow the system. */
+
+window.convertino,
+window.convertino > toastoverlay,
+stage {
+  background: none;
+  box-shadow: none;
+}
+
+/* Colour swatches read by the drawing code. */
+.swatch-surface { color: @popover_bg_color; }
+.swatch-border { color: alpha(@window_fg_color, 0.15); }
+.swatch-accent { color: @accent_bg_color; }
+.swatch-success { color: @success_color; }
+.swatch-error { color: @error_color; }
+.swatch-fg { color: @window_fg_color; }
+
+wedge {
+  color: mix(@popover_bg_color, @window_fg_color, 0.06);
+  transition: color 80ms ease-out;
+}
+wedge.family { color: mix(@popover_bg_color, @window_fg_color, 0.04); }
+wedge.family.hover { color: mix(@popover_bg_color, @window_fg_color, 0.10); }
+wedge.hover:not(.family),
+wedge:focus-visible:not(.family),
+wedge.active { color: shade(@accent_bg_color, 0.78); }
+wedge.faded { opacity: 0.38; }
+wedge.quiet .wedge-name,
+wedge.quiet .wedge-hint,
+wedge.quiet image { opacity: 0; }
+
+wedge .wedge-name { font-weight: 700; font-size: 1.1em; color: @window_fg_color; }
+wedge .wedge-hint {
+  font-size: 0.85em;
+  font-weight: 500;
+  color: mix(@window_fg_color, @popover_bg_color, 0.30);
+}
+wedge image { color: @window_fg_color; }
+wedge.hover:not(.family) .wedge-name,
+wedge.hover:not(.family) .wedge-hint,
+wedge:focus-visible:not(.family) .wedge-name,
+wedge:focus-visible:not(.family) .wedge-hint,
+wedge.active .wedge-name,
+wedge.active .wedge-hint { color: @accent_fg_color; }
+wedge .rim-number {
+  font-size: 0.85em;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+  color: mix(@window_fg_color, @popover_bg_color, 0.30);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+/* Key numbers appear once the keyboard is in use (design spec 4, state 04). */
+window.keys wedge .rim-number { opacity: 1; }
+wedge.hover .rim-number,
+wedge.active .rim-number,
+wedge:focus-visible .rim-number { color: @accent_color; }
+
+hub { color: @window_bg_color; }
+hub label, hub image { color: @window_fg_color; }
+hub .hub-title { font-weight: 700; }
+hub .hub-subtitle {
+  font-size: 0.85em;
+  color: mix(@window_fg_color, @window_bg_color, 0.30);
+  font-feature-settings: "tnum";
+}
+hub.accent .hub-icon { color: @accent_color; }
+hub.success .hub-icon, hub.success .hub-title { color: @success_color; }
+hub.error .hub-icon, hub.error .hub-title { color: @error_color; }
+hub.note .hub-subtitle { color: @window_fg_color; font-weight: 700; }
+
+.ring-top label.secondary,
+.ring-bottom label.secondary {
+  color: mix(@window_fg_color, @popover_bg_color, 0.30);
+}

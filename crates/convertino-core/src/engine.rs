@@ -336,10 +336,10 @@ fn run_worker(
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            if let Some(m) = Message::parse(&line) {
-                if tx.send(m).is_err() {
-                    break;
-                }
+            if let Some(m) = Message::parse(&line)
+                && tx.send(m).is_err()
+            {
+                break;
             }
         }
     });

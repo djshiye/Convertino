@@ -277,13 +277,11 @@ pub(crate) fn plan_args(
             a.push("-c:a".into());
             a.extend(codec.iter().map(|s| (*s).to_owned()));
             // Keep album art where the format can hold it.
-            if matches!(to, Format::Mp3 | Format::M4a | Format::Flac) {
-                if let Some(cover) = p.covers().next() {
-                    a.extend(["-map".into(), format!("0:{}", cover.index)]);
-                    a.extend(
-                        ["-c:v", "copy", "-disposition:v:0", "attached_pic"].map(String::from),
-                    );
-                }
+            if matches!(to, Format::Mp3 | Format::M4a | Format::Flac)
+                && let Some(cover) = p.covers().next()
+            {
+                a.extend(["-map".into(), format!("0:{}", cover.index)]);
+                a.extend(["-c:v", "copy", "-disposition:v:0", "attached_pic"].map(String::from));
             }
             if to == Format::Mp3 {
                 a.extend(["-id3v2_version", "3"].map(String::from));

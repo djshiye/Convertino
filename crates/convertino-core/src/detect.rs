@@ -35,10 +35,10 @@ pub fn detect(path: &Path) -> Result<Format, ConvertError> {
 /// Detects a format from the first bytes of a file and its extension.
 pub fn detect_bytes(head: &[u8], ext: &str) -> Option<Format> {
     let by_ext = Format::from_extension(ext);
-    if let Some(kind) = infer::get(head) {
-        if let Some(f) = from_mime(kind.mime_type(), head, by_ext) {
-            return Some(f);
-        }
+    if let Some(kind) = infer::get(head)
+        && let Some(f) = from_mime(kind.mime_type(), head, by_ext)
+    {
+        return Some(f);
     }
     if is_ole(head) && by_ext == Some(Format::Xls) {
         return Some(Format::Xls);
