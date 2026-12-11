@@ -19,6 +19,7 @@ impl Ring {
             );
             return;
         }
+        let started = Instant::now();
         let weak = self.weak();
         glib::spawn_future_local(async move {
             let detected = gio::spawn_blocking(move || {
@@ -35,7 +36,10 @@ impl Ring {
             let (Some(i), Ok(detected)) = (weak.upgrade(), detected) else {
                 return;
             };
-            Ring(i).loaded(detected);
+            let r = Ring(i);
+            r.time_to_paint("drop to wedges", started);
+            r.0.state.borrow_mut().loaded_at = Some(started);
+            r.loaded(detected);
         });
     }
 

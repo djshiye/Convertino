@@ -45,6 +45,9 @@ impl Ring {
             r.0.state.borrow_mut().preview = Some(texture.clone().upcast());
             if r.phase() == Phase::Menu {
                 r.0.stage.hub().set_preview(Some(texture.upcast_ref()));
+                if let Some(t) = r.0.state.borrow().loaded_at {
+                    r.time_to_paint("drop to preview", t);
+                }
             }
         });
     }
