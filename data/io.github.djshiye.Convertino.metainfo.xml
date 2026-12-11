@@ -46,19 +46,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>Pick a format from the ring (light)</caption>
-      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/main/docs/screenshots/menu-light.png</image>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/menu-light.png</image>
     </screenshot>
     <screenshot>
       <caption>Pick a format from the ring (dark)</caption>
-      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/main/docs/screenshots/menu-dark.png</image>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/menu-dark.png</image>
     </screenshot>
     <screenshot>
       <caption>The new file is saved in Downloads (light)</caption>
-      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/main/docs/screenshots/success-light.png</image>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/success-light.png</image>
     </screenshot>
     <screenshot>
       <caption>The new file is saved in Downloads (dark)</caption>
-      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/main/docs/screenshots/success-dark.png</image>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/success-dark.png</image>
     </screenshot>
   </screenshots>
   <provides>
