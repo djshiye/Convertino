@@ -299,6 +299,10 @@ and the main process **never decodes** an untrusted file:
    stays. There's no error, because a preview is optional.
 5. Previews are kept in memory for the session only, keyed by the
    document-portal ID. Nothing is written to disk.
+6. If a hovered drag is cancelled or leaves without dropping, the preview
+   job is killed, its pixels are dropped, and any document-portal handle
+   read during hover is released. Nothing from a drag that wasn't dropped
+   is kept.
 
 Type sniffing in the main process only compares the first 64 KB against
 `shared-mime-info` magic rules. That is byte matching, not decoding.
@@ -331,13 +335,24 @@ Animation), every animation is instant. No exceptions.
 | Ctrl+V | Load copied files | Replace file | – | Load and start over | Load and start over |
 | Ctrl+O | Open chooser | Open chooser | – | Open chooser | Open chooser |
 | 1–8 | Open chooser for family N | **Convert** to target N | – | – | – |
-| ↑ → ↓ ← | Move to the family wedge nearest that direction | Jump to the wedge nearest that direction (↑ = 12 o'clock, ↓ = 6 o'clock) | Focus Cancel | Move between buttons | Move between buttons |
+| ↑ → ↓ ← | Same rule as Menu, over the family wedges | Directional, then stepping (see below) | Focus Cancel | Move between buttons | Move between buttons |
 | Tab, Shift+Tab | Move clockwise / anticlockwise, then the hub | Move clockwise / anticlockwise | Focus Cancel | Move between buttons | Move between buttons |
 | Home / End | First / last wedge | First / last wedge | – | – | – |
 | Enter, Space | Activate | Convert selected | Cancel (on button) | Activate focused (Open by default) | Activate focused |
 | Shift+F10, Menu | – | Options popover for selected wedge | – | – | – |
 | Ctrl+, | Preferences | Preferences | Preferences | Preferences | Preferences |
 | Ctrl+? | Shortcuts dialog (`AdwShortcutsDialog`) | same | same | same | same |
+
+**Arrow rule.** Each arrow has a direction: ↑ 12 o'clock, → 3, ↓ 6, ← 9.
+1. If focus is not on the wedge nearest that direction, the arrow jumps
+   there. Nearest means the smallest angle between the wedge's centre and
+   the arrow's direction. A tie goes to the lower-numbered wedge: with 3
+   wedges (at 12, 4 and 8 o'clock), ↓ goes to the 4 o'clock wedge.
+2. If focus is already on that wedge, the arrow steps to the next wedge:
+   clockwise for → and ↓, anticlockwise for ← and ↑. So holding one arrow
+   walks the whole ring, and every wedge, diagonals included, is reachable
+   with any arrow.
+3. Orca reads each move the same way ("PNG, 3 of 8"), as in any menu.
 
 Number keys convert straight away, so keyboard users also get one choice.
 When opened by the shortcut, focus starts on the hub (Idle). In Menu it
@@ -824,7 +839,9 @@ Each line is a pass/fail check.
     click at radius 250 dismisses.
 21. A scripted press-flick-release toward wedge 8, starting 30 ms after the
     fan-out begins, selects wedge 8.
-22. Arrows: in Menu, ↓ selects the wedge nearest 6 o'clock.
+22. Arrows: in Menu, ↓ selects the wedge nearest 6 o'clock (with 3
+    wedges, the 4 o'clock one). With 2 to 8 wedges, repeated presses of any
+    single arrow reach every wedge, diagonals included.
 23. Last choice: convert a HEIC to PNG; the next HEIC, pasted, then Enter,
     gives PNG. The wedge order is unchanged.
 24. Sticky Keys on (Settings › Accessibility › Typing): pressing Super, Alt
