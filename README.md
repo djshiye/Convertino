@@ -38,13 +38,28 @@ these tools when present; a format whose tool is missing is simply not offered:
 FFmpeg (audio, video), Pandoc (Markdown, HTML), LibreOffice (DOCX, ODT, ODS,
 PDF output), Poppler (PDF input) and libheif (HEIC).
 
+The packages you need are listed in one place, `build-aux/deps.sh`. This
+command prints the install line for your computer:
+
+    make deps
+
+Ubuntu or Debian (checked on Ubuntu 24.04):
+
+    sudo apt install $(build-aux/deps.sh ubuntu)
+
 Fedora:
 
-    sudo dnf install gtk4-devel libadwaita-devel bubblewrap ffmpeg-free pandoc libreoffice-writer libreoffice-calc poppler-utils libheif-tools
+    sudo dnf install $(build-aux/deps.sh fedora)
 
-Ubuntu or Debian:
+Fedora does not ship HEIC (iPhone photo) support, because of patents. If you
+want it, turn on [RPM Fusion Free](https://rpmfusion.org/Configuration) and
+add its package:
 
-    sudo apt install libgtk-4-dev libadwaita-1-dev bubblewrap ffmpeg pandoc libreoffice-writer libreoffice-calc poppler-utils libheif-examples libheif-plugin-aomenc libheif-plugin-dav1d
+    sudo dnf install $(build-aux/deps.sh fedora rpmfusion)
+
+Without it everything else works, and HEIC is simply not offered. Fedora's
+`ffmpeg-free` also has no MP3 or H.264 encoder; to get those, use RPM
+Fusion's full `ffmpeg` instead.
 
 Then:
 
@@ -52,8 +67,33 @@ Then:
     make check      # format, lint, tests, desktop and metainfo validation
     sudo make install
 
+`make check` makes its own test photos, so it needs the HEIC and AVIF
+encoders. `build-aux/deps.sh` includes them (the `test` group).
+
 Run `convertino` once from the app grid to set up the shortcut, or run
 `convertino --set-up-shortcut`.
+
+## Flatpak
+
+The Flatpak is the supported way to run Convertino. It has no network access,
+and it can see only your Downloads folder and the files you give it. It brings
+its own copies of FFmpeg, Pandoc and the other tools, so you do not install
+them.
+
+Build and install it from this folder (needs `flatpak` and `flatpak-builder`,
+and the GNOME 51 runtime, which `flatpak-builder` fetches from Flathub):
+
+    flatpak-builder --user --install --install-deps-from=flathub --force-clean \
+        build-dir build-aux/io.github.djshiye.Convertino.yaml
+    flatpak run io.github.djshiye.Convertino
+
+LibreOffice (Word, ODT and sheet to PDF) is a separate add-on that Flatpak
+downloads for you. Without it those conversions are not offered.
+
+Two sources in the Flatpak files are not pinned to a checksum yet (Poppler and
+LibreOffice). The build stops until that is done. `build-aux/pin-sources.sh`
+does it. See [`build-aux/README.md`](build-aux/README.md) for the details and
+for what each permission is for.
 
 ## Design
 
