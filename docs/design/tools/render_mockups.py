@@ -37,9 +37,9 @@ THEMES = {
         focus="rgba(53,132,228,0.6)",
         success="#1b8553", success_bg="rgba(38,162,105,0.14)",
         error="#c01c28", error_bg="rgba(224,27,36,0.10)",
-        pill="rgba(0,0,6,0.62)", pill_fg="#ffffff",
+        pill="rgba(0,0,6,0.78)", pill_fg="#ffffff",
         btn="#ebebed", btn_fg="#2e2e33",
-        key="rgba(255,255,255,0.18)",
+        key="rgba(255,255,255,0.14)",
         thumb1="#f6d365", thumb2="#fda085",
         win="#fafafb", row="#ffffff", row_border="rgba(0,0,6,0.08)",
         switch_off="#d4d4d8",
@@ -56,7 +56,7 @@ THEMES = {
         focus="rgba(120,174,237,0.75)",
         success="#8ff0a4", success_bg="rgba(38,162,105,0.25)",
         error="#ff938c", error_bg="rgba(224,27,36,0.22)",
-        pill="rgba(0,0,0,0.70)", pill_fg="#ffffff",
+        pill="rgba(0,0,0,0.80)", pill_fg="#ffffff",
         btn="#4a4a4f", btn_fg="#ffffff",
         key="rgba(255,255,255,0.16)",
         thumb1="#f6d365", thumb2="#fda085",
@@ -182,8 +182,11 @@ def wedges(t, items, active=None, focus=None, dim_all=False, faded=None, numbers
         out.append(f'<g opacity="{op}" role="menuitem" aria-label="{it["name"]}">')
         out.append(f'<path d="{path}" fill="{fill}" stroke="{t["surface"]}" stroke-width="{GAP}" stroke-linejoin="round"/>')
         if i == focus:
-            fr = sector(a0 + 1.3, a1 - 1.3, WEDGE_R1 + 4, WEDGE_R2 - 4)
-            out.append(f'<path d="{fr}" fill="none" stroke="{t["focus"]}" stroke-width="2.5" stroke-linejoin="round"/>')
+            # Focus ring: 2 px window-fg line with a 2 px surface-coloured halo on each side,
+            # so it reads on a filled (accent) wedge and on a plain one (SPEC 5.3).
+            fr = sector(a0 + 1.6, a1 - 1.6, WEDGE_R1 + 5, WEDGE_R2 - 5)
+            out.append(f'<path d="{fr}" fill="none" stroke="{t["surface"]}" stroke-width="6" stroke-linejoin="round"/>')
+            out.append(f'<path d="{fr}" fill="none" stroke="{t["fg"]}" stroke-width="2" stroke-linejoin="round"/>')
         mid = (a0 + a1) / 2
         lx, ly = pol((WEDGE_R1 + WEDGE_R2) / 2 + 2, mid)
         fg = t["accent_fg"] if is_active else t["fg"]
@@ -265,19 +268,26 @@ def frame(t, body, title):
 
 
 def s_idle(t):
-    inner = (icon("drop", CX, CY - 20, 26, t["accent_text"], 1.6)
-             + text(CX, CY + 12, "Drop a file", 15, 700, t["fg"])
-             + text(CX, CY + 30, "or click to choose", 12, 500, t["fg2"]))
+    inner = (icon("folder", CX, CY - 20, 26, t["accent_text"], 1.6)
+             + text(CX, CY + 12, "Choose a file", 15, 700, t["fg"])
+             + text(CX, CY + 30, "or press Ctrl+V", 12, 500, t["fg2"]))
     body = (surface(t) + wedges(t, FAMILIES, dim_all=True, numbers=False)
             + hub(t, inner, dashed=True, stroke=t["accent"]) + corner_buttons(t)
             + hint_pill(t, [(["Ctrl", "V"], "Paste"), (["Ctrl", "O"], "Choose"), (["Esc"], "Close")]))
-    return frame(t, body, "Idle: waiting for a file")
+    return frame(t, body, "Idle: choose or paste a file")
+
+
+def drag_hub(t):
+    # Hub text sits above centre; the pointer and the drag icon occupy the centre.
+    return (text(CX, CY - 34, "Release to", 13, 500, t["fg2"])
+            + text(CX, CY - 16, "convert", 15, 700, t["fg"])
+            + f'<g opacity="0.9">' + thumb(t, CX + 14, CY + 30, 44, 34) + '</g>'
+            + f'<path d="M{CX},{CY} l0,18 l5,-5 l4,9 l3,-1.5 l-4,-9 l7,0z" fill="#000" stroke="#fff" '
+              f'stroke-width="1.5" stroke-linejoin="round"/>')
 
 
 def s_drag(t):
-    inner = (thumb(t, CX, CY - 18)
-             + text(CX, CY + 18, "Release to", 13, 500, t["fg2"])
-             + text(CX, CY + 35, "convert", 15, 700, t["fg"]))
+    inner = drag_hub(t)
     body = (surface(t) + wedges(t, FAMILIES, dim_all=True, faded=0, focus=0, numbers=False)
             + hub(t, inner, fill=t["accent_tint"], stroke=t["accent"]) + corner_buttons(t)
             + hint_pill(t, [(["Esc"], "Cancel")]))
@@ -298,7 +308,7 @@ def s_menu_doc_kb(t):
              + text(CX, CY + 18, "Q4 report.docx", 14, 700, t["fg"])
              + text(CX, CY + 35, "Word · 380 KB", 12, 500, t["fg2"]))
     body = (surface(t) + wedges(t, DOC_TARGETS, active=0, focus=0) + hub(t, inner) + corner_buttons(t)
-            + hint_pill(t, [(["←", "→"], "Move"), (["↵"], "Convert"), (["Esc"], "Close")]))
+            + hint_pill(t, [(["1–3"], "Convert"), (["←", "→"], "Move"), (["Esc"], "Close")]))
     return frame(t, body, "Menu: document formats, keyboard focus on PDF")
 
 
@@ -332,9 +342,9 @@ def s_error(t):
              + f'<circle cx="{CX}" cy="{CY-16}" r="11" fill="none" stroke="{t["error"]}" stroke-width="2"/>'
              + icon("error", CX, CY - 16, 22, t["error"], 2.2)
              + text(CX, CY + 20, "Couldn’t convert", 14, 700, t["fg"]))
-    ring_txt = (text(CX, CY - 118, "Q4 report.docx has a password", 14, 700, t["fg"])
-                + text(CX, CY - 99, "Remove the password in your", 12, 500, t["fg2"])
-                + text(CX, CY - 83, "editor, then try again.", 12, 500, t["fg2"]))
+    ring_txt = (text(CX, CY - 124, "Protected with a password", 14, 700, t["fg"])
+                + text(CX, CY - 105, "Remove the password from", 12, 500, t["fg2"])
+                + text(CX, CY - 89, "Q4 report.docx, then try again.", 12, 500, t["fg2"]))
     body = (surface(t) + hub(t, inner) + ring_txt
             + button(CX - 70, CY + 120, 100, "Details", t)
             + button(CX + 66, CY + 120, 128, "Choose File…", t, suggested=True)
@@ -410,21 +420,92 @@ def s_prefs(t):
     return "".join(out)
 
 
-def s_bubble(t):
-    # Idle ring after the user clicked another window: collapses to a drop bubble
-    inner = (icon("drop", CX, CY - 12, 26, t["accent_text"], 1.6)
-             + text(CX, CY + 20, "Drop here", 14, 700, t["fg"]))
-    body = (f'<circle cx="{CX}" cy="{CY}" r="{HUB_R+8}" fill="{t["surface"]}" filter="url(#sh)"/>'
-            + hub(t, inner, dashed=True, stroke=t["accent"])
-            + f'<g role="button" aria-label="Close"><circle cx="{CX+62:.1f}" cy="{CY-62:.1f}" r="15" fill="{t["surface"]}" '
-            f'stroke="{t["surface_border"]}" filter="url(#shs)"/>' + icon("close", CX + 62, CY - 62, 14, t["fg"]) + "</g>")
-    return frame(t, body, "Drop bubble: waiting for a dragged file")
+def s_summon(t):
+    """E2: user drags a file out of Files, presses the shortcut mid-drag.
+    The ring maps on top, centred on the pointer, already in Drag over."""
+    FW, FH = 960, 640
+    dx, dy = 600 - CX, 330 - CY
+    win_bg = t["win"]; side = "#ebebed" if t is THEMES["light"] else "#2e2e32"
+    hb = "#ebebed" if t is THEMES["light"] else "#2e2e32"
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{FW}" height="{FH}" viewBox="0 0 {FW} {FH}" role="img" '
+           f'aria-label="Drag a file from Files, press the shortcut, ring opens on top under the pointer">'
+           f'<title>Drag and summon: ring opens on top of Files</title>']
+    out.append(backdrop(t).replace(f'width="{W}" height="{H}"', f'width="{FW}" height="{FH}"'))
+    # Files window (generic file manager), deliberately overlapping where the ring opens
+    x0, y0, ww, wh = 40, 40, 720, 540
+    out.append(f'<rect x="{x0}" y="{y0}" width="{ww}" height="{wh}" rx="12" fill="{win_bg}" filter="url(#shs)"/>')
+    out.append(f'<rect x="{x0}" y="{y0}" width="180" height="{wh}" rx="12" fill="{side}"/>'
+               f'<rect x="{x0+168}" y="{y0}" width="12" height="{wh}" fill="{side}"/>')
+    out.append(f'<rect x="{x0+180}" y="{y0}" width="{ww-180}" height="46" fill="{hb}" rx="0"/>')
+    out.append(text(x0 + 470, y0 + 29, "Pictures", 14, 700, t["fg"]))
+    for i, lbl in enumerate(["Home", "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"]):
+        yy = y0 + 70 + i * 36
+        if lbl == "Pictures":
+            out.append(f'<rect x="{x0+8}" y="{yy-20}" width="164" height="32" rx="6" fill="{t["wedge"] if t is THEMES["dark"] else "#dcdce0"}"/>')
+        out.append(icon("folder", x0 + 26, yy - 4, 16, t["fg2"]))
+        out.append(text(x0 + 44, yy + 1, lbl, 13, 500, t["fg"], "start"))
+    names = ["beach.jpg", "holiday.heic", "garden.png", "scan 01.tiff", "sunset.webp", "dog.avif",
+             "map.png", "kids.jpg", "logo.svg", "boat.heic", "snow.jpg", "city.png"]
+    for i, n in enumerate(names):
+        cx = x0 + 240 + (i % 4) * 130; cy = y0 + 110 + (i // 4) * 140
+        op = 0.35 if n == "holiday.heic" else 1
+        out.append(f'<g opacity="{op}">' + thumb(t, cx, cy, 72, 56) + text(cx, cy + 50, n, 12, 500, t["fg"]) + "</g>")
+    # the ring, on top, under the pointer
+    ring = (surface(t) + wedges(t, FAMILIES, dim_all=True, faded=0, focus=0, numbers=False)
+            + hub(t, drag_hub(t), fill=t["accent_tint"], stroke=t["accent"])
+            + corner_buttons(t) + hint_pill(t, [(["Esc"], "Cancel")]))
+    out.append(f'<g transform="translate({dx},{dy})">{ring}</g>')
+    out.append(f'<rect x="{FW-188}" y="24" width="164" height="60" rx="10" fill="{t["pill"]}"/>'
+               + text(FW - 106, 48, "Holding a file,", 13, 600, t["pill_fg"])
+               + text(FW - 106, 68, "press Super+Alt+C", 13, 600, t["pill_fg"]))
+    out.append("</svg>")
+    return "".join(out)
+
+
+def s_long_name(t):
+    # 60+ character name: middle-ellipsised, extension and last 12 characters kept (SPEC 7.2)
+    inner = (f'<circle cx="{CX}" cy="{CY-16}" r="20" fill="{t["success_bg"]}"/>'
+             + icon("check", CX, CY - 16, 22, t["success"], 2)
+             + text(CX, CY + 20, "Converted", 15, 700, t["fg"]))
+    ring_txt = (text(CX, CY - 112, "2026 Annual Bu…Draft v3.jpg", 15, 700, t["fg"])
+                + text(CX, CY - 92, "Saved in Downloads · 1.1 MB", 12, 500, t["fg2"]))
+    body = (surface(t) + hub(t, inner) + ring_txt
+            + button(CX - 64, CY + 120, 120, "Show in Files", t)
+            + button(CX + 64, CY + 120, 104, "Open", t, suggested=True)
+            + corner_buttons(t)
+            + hint_pill(t, [(["↵"], "Open"), (["Esc"], "Close")]))
+    return frame(t, body, "Done, long file name middle-ellipsised")
+
+
+def s_large_error(t):
+    # Large Text (1.25x): the whole ring scales, the error body wraps to 4 lines
+    FW, FH = 700, 760
+    inner = (f'<circle cx="{CX}" cy="{CY-16}" r="20" fill="{t["error_bg"]}"/>'
+             + f'<circle cx="{CX}" cy="{CY-16}" r="11" fill="none" stroke="{t["error"]}" stroke-width="2"/>'
+             + icon("error", CX, CY - 16, 22, t["error"], 2.2)
+             + text(CX, CY + 20, "Couldn’t convert", 14, 700, t["fg"]))
+    ring_txt = (text(CX, CY - 160, "Protected with a password", 14, 700, t["fg"])
+                + text(CX, CY - 141, "Remove the password from", 12, 500, t["fg2"])
+                + text(CX, CY - 125, "Q4 Board Report – Final.docx", 12, 500, t["fg2"])
+                + text(CX, CY - 109, "in your word processor, then", 12, 500, t["fg2"])
+                + text(CX, CY - 93, "try again.", 12, 500, t["fg2"]))
+    ring = (surface(t) + hub(t, inner) + ring_txt
+            + button(CX - 70, CY + 120, 100, "Details", t)
+            + button(CX + 66, CY + 120, 128, "Choose File…", t, suggested=True)
+            + corner_buttons(t) + hint_pill(t, [(["Esc"], "Close")]))
+    s = 1.25
+    out = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{FW}" height="{FH}" viewBox="0 0 {FW} {FH}" role="img" '
+           f'aria-label="Error at Large Text"><title>Error at Large Text (1.25x)</title>'
+           + backdrop(t).replace(f'width="{W}" height="{H}"', f'width="{FW}" height="{FH}"')
+           + f'<g transform="translate({FW/2},{360}) scale({s}) translate({-CX},{-CY})">{ring}</g></svg>')
+    return out
 
 
 STATES = [
     ("01-idle", s_idle), ("02-drag-over", s_drag), ("03-menu-image", s_menu_image),
     ("04-menu-keyboard", s_menu_doc_kb), ("05-converting", s_converting),
-    ("06-success", s_success), ("07-error", s_error), ("08-preferences", s_prefs), ("09-drop-bubble", s_bubble),
+    ("06-success", s_success), ("07-error", s_error), ("08-preferences", s_prefs), ("09-drag-and-summon", s_summon),
+    ("10-long-name", s_long_name), ("11-large-text-error", s_large_error),
 ]
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
 # Convertino design spec
 
-Status: draft for review · Owner: Dino · Applies to: v1.0
+Status: revision 2, after assessment round 1 · Owner: Dino · Applies to: v1.0
 
-Convertino is a GNOME tool for converting files. Press a shortcut, a ring
-opens under the pointer, drop a file on it, pick a format. The converted
+Convertino is a GNOME tool for converting files. Hold a file and press a
+shortcut: a ring opens under the pointer. Drop the file on it and pick a
+format. The converted
 file lands in Downloads, and the ring offers to open it.
 
 This document is the contract for the Build thread. Every "must" here is
@@ -21,8 +22,9 @@ the pictures never drift apart.
 
 ## 1. Principles
 
-1. **One drop, one choice.** A common conversion is: shortcut, drop, click a
-   format. Nothing else. No dialogs on the happy path.
+1. **One gesture, one choice.** A common conversion is: hold a file and press
+   the shortcut, then click a format. Or: copy, shortcut, paste, number key.
+   No dialogs on the happy path.
 2. **Only offer what works.** The ring shows only targets the dropped file can
    actually become (section 9). A format never appears greyed out.
 3. **Looks like GNOME shipped it.** GTK 4 + libadwaita, named Adwaita colours,
@@ -34,84 +36,100 @@ the pictures never drift apart.
 
 ## 2. Entry points and flows
 
-| # | Entry point | What happens |
-|---|---|---|
-| E1 | Global shortcut (default **Super+Alt+C**) | Ring opens centred on the pointer in the Idle state (01). |
-| E2 | Drag a file, then press the shortcut while still holding it | Ring opens under the pointer, already in Drag over (02). Release to drop. |
-| E3 | Files › right-click › **Open With › Convertino** | Ring opens centred on the monitor with the file loaded (03). |
-| E4 | Ctrl+V in the ring | Loads files copied in Files (section 6). |
-| E5 | Ctrl+O, a click on the hub, or a click on a family wedge in Idle | Opens the portal file chooser (filtered to that family when a wedge was clicked). |
-| E6 | `convertino FILE…` on the command line | Same as E3. |
+GNOME on Wayland has no "keep above" for apps, and a window under a drag is
+not raised. So Convertino never asks the user to drag a file onto a window
+that another window could cover. Every flow either brings the ring up **on
+top of whatever is under the pointer at that moment**, or needs no drag at
+all.
 
-E2 depends on GNOME delivering the shortcut during a drag. Build must test it
-on GNOME 48, 49 and 50 (section 15). If it does not work, E1 then drag still
-works, so nothing is lost.
+| # | Entry point | What happens | Needs drag |
+|---|---|---|---|
+| E1 | **Drag and summon:** start dragging a file in Files, then press the shortcut (default **Super+Alt+C**) while still holding it | A new, focused window maps on top, so the ring appears under the pointer already in Drag over (02, mockup 09). Release to drop. | Yes |
+| E2 | **Copy and paste:** copy files in Files (Ctrl+C), press the shortcut, press Ctrl+V | Ring opens under the pointer, then loads the copied files (03). | No |
+| E3 | **Choose:** press the shortcut, then Ctrl+O, or click the hub or a family wedge | Portal file chooser, filtered to that family when a wedge was clicked. | No |
+| E4 | **Open With:** Files › right-click › Open With › Convertino | Ring opens centred on the monitor with the file loaded (03). | No |
+| E5 | `convertino FILE…` on the command line | Same as E4. | No |
 
-### 2.1 The main flow (E1)
+E1 is the main drag flow and E2 the main keyboard flow. Both are one
+gesture plus one choice. E1 depends on GNOME delivering the shortcut during
+a drag; section 15 makes this the first spike, with its fallback.
 
-1. User presses **Super+Alt+C**. The ring fades in under the pointer in
-   ≤ 150 ms (warm). State **Idle** (mockup 01).
-2. User drags a file from Files onto the ring. When the drag enters the ring,
-   the hub turns accent-tinted, shows a thumbnail and says "Release to
-   convert". The detected family wedge is outlined; the others fade
-   (mockup 02).
+The first-run dialog (10.2) teaches E1 and E2 with mockup 09.
+
+### 2.1 Drag and summon (E1)
+
+1. User starts dragging `holiday.heic` in Files.
+2. Still holding it, the user presses **Super+Alt+C**. The ring maps on top,
+   centred on the pointer, in ≤ 150 ms warm (mockup 09). Because the drag is
+   already over the new surface, it opens straight into **Drag over**: the
+   hub is accent-tinted and says "Release to convert", and the detected
+   family wedge is outlined while the others fade (mockup 02).
 3. User releases. Wedges for that file's targets fan out (mockup 03).
-4. User clicks a wedge (or presses its number). Conversion starts at once.
-   The chosen wedge stays lit, the others fade, the hub becomes a progress
-   ring with percent and time left, and a **Cancel** button appears
+4. User clicks a wedge or presses its number. Conversion starts at once.
+   The chosen wedge stays lit, the others fade, and the hub becomes a
+   progress ring with percent and time left, plus a **Cancel** button
    (mockup 05).
 5. On success, the hub shows a check, the ring names the new file and where
-   it was saved, and offers **Show in Files** and **Open** (mockup 06).
-   **Open** has focus, so Enter opens the file.
+   it went, and offers **Show in Files** and **Open** (mockup 06). **Open**
+   has focus, so Enter opens the file.
 6. The ring closes on Esc, a click outside, the close button or the shortcut.
-   It also closes 8 s after success if the pointer is not over it and it does
-   not have keyboard focus, so it never lingers.
+   It never closes by itself, so nothing disappears while someone is still
+   reading it or Orca is still speaking.
 
-### 2.2 Multiple files
+### 2.2 Copy and paste (E2)
 
-- Drop several files of one family: the hub shows a stack of up to three
-  thumbnails and "3 images". Wedges show the targets they all share.
-- Progress reads "2 of 3 · 48%". Success reads "3 files converted" and
+Shortcut, Ctrl+V, number key. The ring opens in Idle (01), whose hub and
+hint pill both show Ctrl+V. Ctrl+V loads the copied files and goes to Menu
+(03). Then it works like E1 from step 4. If the clipboard holds no files,
+Ctrl+V shakes the hub (no shake under Reduce Animation) and shows "Copy a
+file in Files first" for 3 s.
+
+### 2.3 Multiple files
+
+- Drop or paste several files of one family: the hub shows a stack of up to
+  three thumbnails and "3 images". Wedges show the targets they all share.
+- Progress reads "2 of 3 · 48%". Success reads "3 files converted", and
   **Show in Files** opens the output folder with the new files selected.
 - Files of different families: only shared targets are shown. If there are
   none, the hub says "These files don't share a format" with the line "Drop
   files of one kind at a time." No wedges are shown.
-- One file failing in a batch does not stop the others. The result reads
-  "2 of 3 converted" with a **Details** button listing the failure in plain
-  language.
+- One file failing does not stop the others. The result reads "2 of 3
+  converted" with a **Details** button listing the failure in plain words.
 - Maximum 100 files per drop. More shows "Drop up to 100 files at a time."
 
 ## 3. Window model on GNOME Wayland
 
 Wayland does not let an app place a window at the pointer. So the ring lives
-in a **transparent, undecorated, maximised window** on the monitor the pointer
-is on, and the ring is drawn at the pointer inside it.
+in a **transparent, undecorated, maximised window** on the monitor the
+pointer is on, and the ring is drawn at the pointer inside it.
 
 | Topic | Rule |
 |---|---|
-| Surface | `GtkWindow` (not `AdwApplicationWindow`), undecorated, maximised, transparent CSS background, title "Convertino". Maximised (not fullscreen) so the top bar stays visible. |
-| Pointer position | Read from the first pointer `enter`/`motion` event on the surface after it maps. If none arrives within 50 ms (touch, no pointer), centre on the work area. |
+| Surface | `GtkWindow` (not `AdwApplicationWindow`), undecorated, maximised, transparent CSS background, title "Convertino". Maximised, not fullscreen, so the top bar stays visible. |
+| Focus and stacking | The window must map **focused and on top**. Each show uses the XDG activation token from the trigger: the portal `Activated` signal's `activation_token` option, or the `activation-token` platform data that `GApplication` receives when the fallback custom shortcut launches `--toggle`. It is applied with `gtk_window_set_startup_id()` before `present()`. Without a token, GNOME's focus-stealing prevention may show "Convertino is ready" instead; section 15 covers that case. |
+| Pointer position | Read from the first `GtkDropTarget` motion (E1) or pointer `enter`/`motion` event (other flows) after the surface maps. If none arrives within 50 ms (touch, no pointer), centre on the work area. |
 | Clamping | The ring, its corner buttons and its hint pill must be fully visible: clamp the centre so everything stays 12 px inside the work area. |
 | Monitor | Mutter opens new windows on the pointer's monitor. The window is re-maximised on that monitor each time it shows. |
-| Input region | `gdk_surface_set_input_region` covers the ring disc, the corner buttons and the hint pill. In every state except Idle, the rest of the window also takes input (a transparent catch layer) so a click outside dismisses. |
-| Idle exception | In Idle the outside is **click-through**, so the user can go to Files and start a drag. When the window loses focus in Idle, the ring collapses into the small **drop bubble** (mockup 09). It expands again when a drag enters it, and it hides after 20 s unused. This is the only state where a click outside does not close Convertino, because that click is how the user goes to fetch a file. |
+| Input | The whole window takes input. The area outside the ring is a transparent catch layer: a click there dismisses, in **every** state. Drops are accepted on the whole window and treated as drops on the hub, so a release just outside the ring still works. |
 | Hide, not destroy | Closing hides the window. The widget tree stays built so the next open is warm. |
-| Stacking | The window is a normal toplevel and appears in Alt+Tab as "Convertino". No always-on-top hacks, no X11 code paths. |
+| No hacks | Normal toplevel, listed in Alt+Tab as "Convertino". No keep-above, no layer-shell, no input grabs, no X11 code paths. |
 
 ## 4. States
 
 | # | State | Hub | Ring | Hint pill | Leaves to |
 |---|---|---|---|---|---|
-| 01 | Idle | Dashed accent circle, download icon, "Drop a file", "or click to choose". When the clipboard offers files: "Ctrl+V to paste". | Seven family wedges (Images, Video, Audio, PDF, Documents, Markdown, Sheets) in a muted fill. Each opens a filtered chooser. | Ctrl V Paste · Ctrl O Choose · Esc Close | 02, 03, 09, closed |
-| 02 | Drag over | Accent tint, accent border, thumbnail, "Release to convert". Unsupported file: error tint, "Can't convert this file". | Detected family outlined in the focus colour, others at 38% opacity. | Esc Cancel | 03, 07, 01 |
-| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised, max 18 chars), "HEIC · 4.2 MB". | 2 to 8 target wedges, each with format name and a plain hint ("Photos, small"). Rim shows key numbers 1–8. Hovered/selected wedge fills with the active accent. | 1–8 Convert · ← → Move · Esc Close | 05, closed |
-| 04 | Menu, keyboard | Same as 03. | Selected wedge filled plus a 2.5 px focus ring (mockup 04). | Same as 03 | 05, closed |
-| 05 | Converting | Progress ring (accent on muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | Esc Cancel conversion | 06, 07, 01 (cancel) |
-| 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested). | ↵ Open · Esc Close | closed, 01 (new drop) |
-| 07 | Error | Error icon on an error tint, "Couldn't convert". | Cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | Esc Close | 01, closed |
-| 09 | Drop bubble | Hub only, "Drop here", small close button. | None. | None | 02, closed |
+| 01 | Idle | Dashed accent circle, folder icon, "Choose a file", "or press Ctrl+V". The whole hub is a button that opens the chooser. | Seven family wedges (Images, Video, Audio, PDF, Documents, Markdown, Sheets) in a muted fill. Each opens a filtered chooser. | Ctrl V Paste · Ctrl O Choose · Esc Close | 02, 03, closed |
+| 02 | Drag over | Accent tint and border, "Release to convert" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file". | Detected family marked with the focus ring, others at 38% opacity. | Esc Cancel | 03, 07, 01 |
+| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". | 2 to 8 target wedges, each with a format name and a plain hint ("Photos, small"). The rim shows key numbers 1–8. The hovered or selected wedge fills with the active accent. | 1–8 Convert · ← → Move · Esc Close (the number range matches the wedge count) | 05, closed |
+| 04 | Menu, keyboard | Same as 03. | Selected wedge filled, plus the focus ring: a 2 px `--window-fg-color` line with a 2 px surface-coloured halo on each side (mockup 04). | Same as 03 | 05, closed |
+| 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | Esc Cancel conversion | 06, 07, 03 (cancel) |
+| 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested). | ↵ Open · Esc Close | closed, 03 (new drop or paste) |
+| 07 | Error | Error icon on an error tint, "Couldn't convert". | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | Esc Close | 03, closed |
 
-Cancelling (05 → 01): the partial output is deleted, the ring returns to the
+Extra mockups: 09 shows E1 over a Files window, 10 shows a 60-character file
+name, and 11 shows an error with a 4-line body at Large Text.
+
+Cancelling (05 → 03): the partial output is deleted, the ring returns to the
 Menu with the same file loaded, and a toast says "Conversion cancelled".
 
 Closing during 05 does **not** cancel. The conversion continues in the
@@ -152,10 +170,10 @@ scale. Icons are symbolic SVG, never bitmaps.
 | Active wedge | `color-mix(in srgb, var(--accent-bg-color) 78%, black)` with `--accent-fg-color` text | see 5.3 |
 | Drop ring, progress | `--accent-bg-color` | graphics, ≥ 3:1 |
 | Accent text (icons in hub) | `--accent-color` | |
-| Focus ring | the libadwaita focus ring colour (`--accent-color` at 50%) | 2.5 px |
+| Focus ring | 2 px `--window-fg-color` line, with a 2 px halo in the surface colour (`--popover-bg-color`) on both sides | Readable on a filled accent wedge and on a plain one (5.3). Replaces the default 50% accent ring, which vanishes on an accent fill. |
 | Success | `--success-color` on `--success-bg-color` at 14% | |
 | Error | `--error-color` on `--error-bg-color` at 10% | |
-| Hint pill | `--osd` style (dark translucent, white text) | |
+| Hint pill | `osd` style, background `rgb(0 0 6 / 78%)` (light) or `rgb(0 0 0 / 80%)` (dark), white text; keycaps white at 14% (light) or 16% (dark) | Opaque enough to pass AA over any window behind it, even pure white (5.3) |
 
 No hex colours in Rust or CSS. The mockups use the default blue accent and
 libadwaita 1.8 values for illustration.
@@ -187,6 +205,13 @@ Other pairs in the mockups (measured):
 | Drop ring and progress (graphics, 3:1) | #3584e4 on #ffffff = 3.77 | #3584e4 on #36363a = 3.19 |
 | Success text | #1b8553 on #ffffff = 4.64 | #8ff0a4 on #2e2e32 = 9.77 |
 | Error text | #c01c28 on #ffffff = 6.11 | #ff938c on #2e2e32 = 6.31 |
+
+| Rim key numbers (12 px bold) | #5e5e66 on #ffffff = 6.42 | #c0c0c6 on #36363a = 6.64 |
+| Rim number of the active wedge | #1c63c4 on #ffffff = 5.78 | #8cbcf2 on #36363a = 6.07 |
+| Hint pill label, worst case over pure white | white on pill = 11.65 | white on pill = 12.6 |
+| Hint pill keycap text, worst case over pure white | white on keycap = 7.54 | white on keycap = 7.6 |
+| Focus ring against its halo | #2e2e33 on #ffffff = 13.51 | #ffffff on #36363a = 12.03 |
+| Focus halo against the filled wedge | #ffffff on #2967b2 = 5.71 | ring #ffffff on #2967b2 = 5.71 |
 
 Faded wedges (38% opacity in Drag over and Converting) are inactive and not
 focusable, so the WCAG contrast rule for inactive components applies; the
@@ -276,16 +301,16 @@ input was a key, per GTK's focus-visible rule).
 
 ### 6.2 Copy and paste (no drag needed)
 
-Copying files in Files puts a file list on the clipboard. Convertino checks
-only the clipboard's **formats** when it opens, never its contents, and shows
-"Ctrl+V to paste" in the hub if files are offered. The contents are read only
-when the user presses Ctrl+V. Text on the clipboard is never read.
+Copying files in Files puts a file list on the clipboard. Convertino reads
+the clipboard only when the user presses Ctrl+V, and only the file-list
+formats (`text/uri-list`, the portal file-transfer format). Text, images and
+anything else on the clipboard are never read.
 
 ### 6.3 Accessible roles and names
 
 | Element | GTK accessible role | Name | Extra |
 |---|---|---|---|
-| Window | `dialog` | "Convertino" | Description: "Drop a file to convert it" |
+| Window | `dialog` | "Convertino" | Description: "Choose or drop a file to convert it" |
 | Ring | `menu` (Menu states), `group` (Idle) | "Formats for holiday.heic" | |
 | Target wedge | `menu-item` | "JPEG, photos, small" | `aria-keyshortcuts` "1"; position "1 of 8" from the menu role |
 | Family wedge | `button` | "Choose an image…" | |
@@ -303,7 +328,7 @@ Use `gtk_accessible_announce` (GTK ≥ 4.14) with polite priority unless noted.
 
 | Moment | Announcement |
 |---|---|
-| Open | "Convertino. Drop a file, press Control V to paste, or Control O to choose." |
+| Open | "Convertino. Press Control V to paste a copied file, or Control O to choose one." (In Drag over: "Convertino. Release to convert.") |
 | File loaded | "holiday.heic loaded. 8 formats. JPEG, 1 of 8." |
 | Unsupported | (assertive) "Can't convert ZIP files." |
 | Progress | Every 25%: "25 percent". Never more often than every 2 s. |
@@ -318,7 +343,7 @@ Use `gtk_accessible_announce` (GTK ≥ 4.14) with polite priority unless noted.
 | Setting | Behaviour | Permission |
 |---|---|---|
 | **Downloads** (default) | `~/Downloads/holiday.jpg` | Flatpak `--filesystem=xdg-download` (the only static file permission) |
-| **Next to the original** | Same folder as the source. The first time for each folder, the portal folder chooser opens on that folder with the title "Allow Convertino to Save Here". Access is remembered by the document portal. | Portal, per folder |
+| **Next to the original** | Same folder as the source. Dropped files arrive as document-portal paths (`/run/flatpak/doc/<id>/name`), so the real folder is found with `org.freedesktop.portal.Documents.GetHostPaths` (portal API version ≥ 5). The first time for each folder, the portal folder chooser opens there (`current_folder` set to that host path), titled "Allow Convertino to Save Here". The grant is remembered by the document portal. If the host path can't be found (older portal, or a file from another app's sandbox), the chooser opens on Downloads instead. | Portal, per folder |
 | **Ask every time** | Portal save dialog | Portal |
 
 The success state always says where the file went, in words: "Saved in
@@ -335,6 +360,16 @@ Downloads", "Saved next to the original", "Saved in Projects".
 - Many outputs from one file (PDF → images, workbook → CSV): a new folder
   `<stem> pages/` or `<stem> sheets/` holding `<stem> page 01.png` or
   `<stem> – <sheet name>.csv`. The success state shows the folder.
+- **Display truncation:** wherever a name doesn't fit (hub, success title,
+  notifications), it is middle-ellipsised and the last 12 characters, which
+  include the extension, are always kept: `2026 Annual Bu…Draft v3.jpg`
+  (mockup 10). The fit is measured in Pango against the chord width of the
+  ring at that line, minus 16 px padding each side. The full name is in the
+  tooltip and in the accessible name.
+- Error bodies wrap and are never ellipsised. At most 4 lines fit above the
+  hub at 1.25× Large Text (mockup 11). A longer body is cut to its first
+  sentence, and the rest moves into **Details**. Section 8 bodies are all
+  written to fit in 3 lines at 1×.
 - Names are sanitised: `/` and NUL removed, control characters replaced,
   leading dots stripped, length capped at 200 bytes before the extension,
   valid UTF-8 kept as is (spaces and unicode are fine).
@@ -361,16 +396,22 @@ file contents). Paths in Details show only the file name.
 |---|---|---|---|
 | Unsupported type | Can't convert ZIP files | Convertino works with images, audio, video, PDF, Word, Markdown and spreadsheets. | Choose File… |
 | Folder dropped | Folders can't be converted | Open the folder and drop the files inside. | Choose File… |
-| Damaged file | holiday.heic looks damaged | The file may be incomplete. Try downloading or copying it again. | Choose File… |
-| Password protected | Q4 report.docx has a password | Remove the password in your editor, then try again. | Choose File… |
-| Empty file | holiday.heic is empty | There's nothing in it to convert. | Choose File… |
-| Too large | holiday.tiff is too large | Images over 250 megapixels can't be converted. | Choose File… |
+| Damaged file | This file looks damaged | holiday.heic may be incomplete. Try downloading or copying it again. | Choose File… |
+| Password protected | Protected with a password | Remove the password from Q4 report.docx, then try again. | Choose File… |
+| Empty file | This file is empty | There's nothing in holiday.heic to convert. | Choose File… |
+| Too large | This file is too large | Images over 250 megapixels can't be converted. | Choose File… |
 | Took too long | Conversion took too long | It was stopped after 10 minutes. Try a smaller file or a lower quality in Preferences. | Try Again |
+| Out of memory | Not enough memory | This file needs more memory than Convertino may use. Try a smaller file. | Choose File… |
 | No space | Not enough space in Downloads | Free up 1.2 GB, or choose another folder in Preferences. | Preferences |
 | Folder not writable | Can't save in Projects | Choose another place to save. | Choose Folder… |
-| Source moved | holiday.heic was moved or deleted | Drop it again from its new place. | Choose File… |
+| Source moved | The file was moved or deleted | Drop holiday.heic again from its new place. | Choose File… |
+| Document support missing | Document support isn't installed | Install "Convertino Office Support" from Software, then try again. | Open Software |
 | Missing component | A part of Convertino is missing | Reinstall Convertino from Software. | Details |
+| No text in PDF | This PDF has no text | It looks like a scan. Open it in a text-recognition app first, or convert it to PNG instead. | Choose File… |
 | Batch, partial | 2 of 3 converted | One file couldn't be converted. | Details |
+
+Titles never contain the file name, so they never need truncating. The file
+name goes in the body, where it can wrap.
 
 Never shown to the user: exit codes, "ffmpeg", "pandoc", stack traces, full
 paths. A crash in a backend is a normal error, never a crash of the app.
@@ -442,11 +483,18 @@ options popover and in the success state.
 | DOCX | PDF (Share, print) · Markdown (Plain text) · ODT (LibreOffice) |
 | ODT | DOCX (Microsoft Word) · PDF (Share, print) · Markdown (Plain text) |
 | Markdown (.md) | PDF (Share, print) · DOCX (Microsoft Word) · HTML (Web page) · ODT (LibreOffice) |
-| PDF | DOCX (Editable) · PNG (One per page) · JPEG (One per page) |
+| PDF | DOCX (Text, not layout) · PNG (One per page) · JPEG (One per page) |
 
-PDF → DOCX keeps text, headings and images; complex layouts may shift, and
-the success state then says "Layout may differ from the PDF". Macros in DOCX
-or ODT are never run (section 11).
+PDF → DOCX is labelled **Text, not layout**, because PDFs carry positioned
+text, not document structure. It promises the text in reading order and the
+embedded images, and nothing about layout. The test: on a corpus of 20 real
+PDFs (reports, letters, two-column papers, scanned-with-OCR), at least 98% of
+the words from `pdftotext` appear in the DOCX in the same paragraph order,
+and every embedded image is present. A PDF with no text layer (a pure scan)
+gives the error "This PDF has no text" instead of an empty DOCX.
+
+DOCX → Markdown extracts images into a `<stem> media/` folder next to the
+`.md`. Macros in DOCX or ODT are never run (section 11).
 
 ### 9.5 Spreadsheets
 
@@ -477,6 +525,31 @@ one CSV per sheet in a folder (7.2). Formulas export their computed values.
 Detection uses content sniffing (magic bytes via `shared-mime-info`), not the
 extension. A mismatch (a PNG named `.jpg`) converts by its real type.
 
+### 9.7 Backends
+
+Every pair has one named backend. Versions are minimums; the Flatpak
+manifest pins exact versions with a sha256 for every source. App licence:
+GPL-3.0-or-later, which is compatible with all of these.
+
+| Family | Pairs | Backend | Licence | How it ships |
+|---|---|---|---|---|
+| Images | all of 9.1 except → PDF | libvips ≥ 8.16, with libheif ≥ 1.19 (HEIC and AVIF, via libde265 decode, dav1d decode and aom encode), libwebp, libjpeg-turbo, libspng, libtiff, cgif (GIF save) and librsvg (SVG, from the GNOME runtime) | LGPL-2.1+ (vips), LGPL-3.0 (libheif, libde265), BSD (aom, dav1d, libwebp), others permissive | Built from source in the manifest |
+| Images → PDF | 9.1 #8 | cairo PDF surface (GNOME runtime), JPEG data embedded as-is, no re-encode | LGPL-2.1 / MPL-1.1 | Runtime |
+| Audio, video | all of 9.2 and 9.3 | FFmpeg ≥ 7.1, built with `--disable-everything` and an explicit allow-list of the demuxers, decoders, encoders and muxers these pairs need; x264 (H.264), libvpx (VP9), libopus, LAME (MP3); AAC and FLAC native | GPL-2.0+ (because of x264) | Built from source in the manifest. The allow-list also shrinks the attack surface. |
+| Markdown ↔ DOCX/ODT/HTML, DOCX/ODT → Markdown | 9.4 | pandoc ≥ 3.6 (official static Linux binary) | GPL-2.0+ | Release tarball, sha256-checked |
+| Markdown → PDF | 9.4 | pandoc with typst ≥ 0.13 as the PDF engine (no LaTeX) | Apache-2.0 (typst) | Release tarball, sha256-checked |
+| DOCX ↔ PDF, ODT ↔ DOCX, ODT → PDF, sheets → PDF | 9.4, 9.5 | LibreOffice ≥ 25.2, headless, in its own Flatpak extension (`io.github.djshiye.Convertino.Office`, `autodownload: true`) | MPL-2.0 | Official release packages, sha256-checked and unpacked in the extension. This saves a multi-hour source build in CI. |
+| PDF → PNG/JPEG | 9.4 | poppler ≥ 25.01 `pdftocairo`, 150 dpi | GPL-2.0/3.0 | Built from source |
+| PDF → DOCX | 9.4 | poppler `pdftohtml -s`, then pandoc → DOCX | as above | as above |
+| CSV ↔ XLSX/ODS, XLSX/XLS/ODS → CSV | 9.5 | Rust crates in the worker: `csv`, `calamine` (read xlsx/xls/ods), `rust_xlsxwriter`, `spreadsheet-ods` | MIT / Apache-2.0 | Cargo, locked and audited (`cargo deny`) |
+
+Estimated download sizes, to be measured by Build: the app is about 80 MB
+(FFmpeg ~12, libvips and codecs ~15, pandoc ~30, typst ~12, poppler ~5,
+app ~6), and the Office extension is about 180 MB. The GNOME runtime is
+shared and not counted. If Office Support is removed, documents that need
+it show "Document support isn't installed" (section 8) and their wedges stay
+hidden. They are never shown greyed out.
+
 ## 10. Preferences and first run
 
 ### 10.1 Preferences (`AdwPreferencesDialog`, mockup 08)
@@ -496,27 +569,64 @@ sandbox." Settings are stored with `GSettings` under the app ID.
 ### 10.2 First run
 
 On first launch from the app grid, a small `AdwDialog` explains the tool in
-one picture (mockup 03, scaled down) and one line: "Press a shortcut, drop a
-file, pick a format." One button: **Set Shortcut…**, which calls the
-GlobalShortcuts portal `BindShortcuts`. GNOME then shows its own dialog where
-the user can accept Super+Alt+C or pick another. A secondary **Skip** closes
-the dialog; the shortcut can be set later in Preferences.
+one picture (mockup 09, scaled down) and two lines: "Holding a file? Press
+Super+Alt+C and drop it on the ring." and "Or copy a file, press Super+Alt+C,
+then Ctrl+V." The primary button is **Set Shortcut…**, which calls the
+GlobalShortcuts portal `BindShortcuts`. GNOME then shows its own dialog,
+where the user can accept Super+Alt+C or pick another. If the portal is
+missing or gives no activation token (spike S2), the button reads **Set Up
+Shortcut…** and walks the user through the custom shortcut instead. The
+secondary button is **Skip**: it closes the dialog, and the shortcut can be
+set later in Preferences. The shortcut keys in the copy always show the
+shortcut actually bound.
 
 ## 11. Security and privacy
 
 | Area | Rule |
 |---|---|
-| Packaging | Flatpak. No `--share=network`. Filesystem: only `xdg-download`. No `--filesystem=home` or `host`. Everything else through portals (Document, FileChooser, OpenURI, GlobalShortcuts, Background, Notification). |
-| Input access | Dropped, pasted and chosen files arrive through the Document portal: read access to that file only. |
-| Converter sandbox | Each conversion runs in its own child process started with `flatpak-spawn --sandbox --no-network`, exposing the input read-only and a fresh private temp folder read-write (`--sandbox-expose-path-ro`, `--sandbox-expose-path`). Nothing else. |
-| Arguments | Child processes use `std::process::Command` with separate arguments. File names never go through a shell and are always passed after `--` or as `file:` paths so a name starting with `-` is never an option. |
-| Temp files | Private temp dir created with mode 0700 and a random name (`tempfile` crate). Removed on success, failure, cancel and on next start. |
-| Writing output | The finished file is moved into the output folder with `renameat2(RENAME_NOREPLACE)` (or `linkat` + `unlink` fallback), opened with `O_NOFOLLOW`. No symlink is ever followed when writing, and nothing is overwritten unless the user chose Replace. |
-| Limits | Per job: 10 min wall clock, 2 GB memory (cgroup/`RLIMIT_AS`), 250 MP images, 2 GB input, 1 GB uncompressed for DOCX/XLSX/ODS zip parts (zip-bomb guard), 100 files per drop. Hitting a limit is a normal error (section 8). |
-| Documents | LibreOffice runs headless with macros disabled (`MacroSecurityLevel` 3, no trusted locations), external links and remote images not fetched. |
-| Privacy | GPS EXIF removed by default. The clipboard is only read on Ctrl+V and only for files. |
-| Logs | No file paths or contents by default; only file type, size bucket, duration and error kind. A "verbose" log needs an environment variable and still redacts folders. |
+| Packaging | Flatpak. No `--share=network`. Filesystem: only `xdg-download`. No `--filesystem=home` or `host`. Everything else goes through portals: Document, FileChooser, OpenURI, GlobalShortcuts, Background and Notification. |
+| Input access | Dropped, pasted and chosen files arrive through the Document portal, with access to that file only. |
+| Converter sandbox | Each job runs `convertino-worker` (our Rust binary) in a fresh sub-sandbox: `flatpak-spawn --sandbox --no-network --watch-bus --sandbox-expose-path-ro=<input> --sandbox-expose-path=<job dir> -- convertino-worker …`. The job dir is `~/.var/app/<id>/cache/jobs/<random>/`, mode 0700. The worker starts the backend tool as its child. The backend sees the input read-only, can write only to the job dir, and has no network, no D-Bus and no home access. If a document-portal path can't be exposed (section 15), the input is first copied into `<job dir>/in/` with `copy_file_range` (reflink where the filesystem supports it), and only `<job dir>` is exposed. |
+| Arguments | Every process uses `std::process::Command` with separate arguments, never a shell. Input and output are passed as paths inside the job dir that the worker names itself (`in/source.<ext>`, `out/result.<ext>`), so a hostile file name never reaches a command line. |
+| Limits | Enforced by the worker, inside the sandbox, on the backend's whole process group. Wall clock 10 min. Memory 2 GB, measured as resident memory (`/proc/<pid>/smaps_rollup`, summed over the tree, every 200 ms), and the group is killed with SIGKILL when it goes over. `RLIMIT_AS` is **not** used, because FFmpeg and LibreOffice reserve large virtual address space they never touch. `RLIMIT_FSIZE` 8 GB, `RLIMIT_NOFILE` 256, `RLIMIT_CORE` 0, and `PR_SET_PDEATHSIG` so nothing outlives the worker. Inputs: 250 MP images, 2 GB files, 1 GB uncompressed for DOCX/XLSX/ODS zip parts (zip-bomb guard, checked before the backend starts), 100 files per drop. Hitting a limit is a normal error (section 8). |
+| Writing output | See 11.1. Nothing is ever written outside the job dir except by that procedure. |
+| Documents | LibreOffice runs headless with a fresh profile per job, macros disabled (`MacroSecurityLevel` 3, no trusted locations), and no fetching of linked or remote content. pandoc runs with `--sandbox`, so it can't read other files even inside the job dir. |
+| Privacy | GPS EXIF removed by default. The clipboard is only read on Ctrl+V, and only for files. |
+| Logs | No file paths or contents by default; only the file type, a size bucket, the duration and the error kind. A verbose log needs an environment variable and still shows only file names, never folders. |
+| Supply chain | Every manifest source is pinned with a sha256. Cargo dependencies are locked, and `cargo deny` (advisories, licences, sources) runs in CI. No downloads at runtime. |
 | Updates | None in-app. Updates come from Flathub. No telemetry. |
+
+### 11.1 Writing output safely
+
+The job dir and the output folder are often on different filesystems (job
+dir under `~/.var`, Downloads on another disk or a tmpfs), so a rename from
+one to the other would fail with `EXDEV`. The worker never moves files
+itself. The main process publishes the result like this:
+
+1. Open the output folder once with `O_DIRECTORY | O_NOFOLLOW`. Every later
+   step uses `*at()` calls relative to that descriptor, so a swapped symlink
+   can't redirect a write.
+2. Create `.<name>.convertino-partial-<random>` **in the output folder** with
+   `openat(O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)`.
+3. Copy the result into it from the job dir (`copy_file_range`, falling back
+   to read/write). The copy reports progress, so large videos don't stall at
+   99%.
+4. `fsync` the partial file, then `fchmod` it to `0666 & ~umask`.
+5. Publish it with `renameat2(RENAME_NOREPLACE)` to the final name. On
+   `EEXIST`, try the next free name (`holiday (1).jpg`, `(2)` …), up to 999.
+   If the filesystem doesn't support `RENAME_NOREPLACE` (`EINVAL`, for
+   example some FUSE and network mounts), use `linkat` then `unlinkat`,
+   which also fails safely on `EEXIST`. If hard links aren't supported
+   either (FAT, exFAT), create the final name directly with `O_EXCL` and
+   copy into it.
+6. `fsync` the folder.
+7. On cancel, error or crash, the partial file is removed. At start-up,
+   Convertino removes any `.*.convertino-partial-*` files it left in
+   Downloads and the remembered folders, plus stale job dirs.
+
+The source file is opened read-only and never written. Multi-file outputs
+(7.2) create their folder with `mkdirat`, using the same numbering on
+`EEXIST`, and then publish each file into it the same way.
 
 ## 12. Performance budgets
 
@@ -524,17 +634,27 @@ the dialog; the shortcut can be set later in Preferences.
 |---|---|
 | Shortcut to ring visible, warm | ≤ 150 ms |
 | Shortcut to ring visible, cold | ≤ 400 ms |
-| Drop to wedges shown | ≤ 100 ms (type sniffing reads ≤ 64 KB) |
+| Drop or paste to wedges shown | ≤ 100 ms (type sniffing reads ≤ 64 KB) |
 | Resident process when idle | ≤ 30 MB RSS, 0% CPU, no timers |
-| UI thread | Never blocks: sniffing, thumbnails and conversion run off the main thread |
+| UI thread | Never blocks: sniffing, thumbnails, conversion and publishing all run off the main thread |
+| Sandbox start-up overhead per job | ≤ 150 ms (from `flatpak-spawn` to the worker's first message) |
 | 12 MP JPEG → PNG | ≤ 1.5 s |
+| 10-page DOCX → PDF | ≤ 5 s cold (first job after login), ≤ 2 s warm |
+| 10-page Markdown → PDF | ≤ 1.5 s |
+| 100 MB MP4 → MKV (remux) | ≤ 2 s |
+| 5-minute MP3 → Opus | ≤ 3 s |
+| 10,000-row CSV → XLSX | ≤ 1 s |
 | Frame time while animating | ≤ 16 ms at 60 Hz |
+
+Times are measured on the assessor's machine, release build, from the click
+on the wedge to the success state, with the file on local SSD.
 
 To be warm, Convertino stays resident after first use as a `GApplication`
 with the window hidden. It asks the Background portal for permission to run
-in the background and to autostart at login (the user can turn this off in
-GNOME Settings › Apps). If the resident process is over 30 MB idle, it drops
-the hidden window after 5 minutes unused and accepts a cold open next time.
+in the background and to autostart at login. The user can turn this off in
+GNOME Settings › Apps. If the resident process is over 30 MB when idle, it
+drops the hidden window after 5 minutes unused and accepts a cold open next
+time.
 
 ## 13. GNOME integration
 
@@ -543,52 +663,67 @@ the hidden window after 5 minutes unused and accepts a cold open next time.
 | App ID | `io.github.djshiye.Convertino` |
 | Toolkit | GTK 4 ≥ 4.14, libadwaita ≥ 1.6 (accent colours), via gtk4-rs and libadwaita-rs |
 | Supported GNOME | 48, 49, 50 (Wayland). X11 sessions work the same with no special code. |
-| Global shortcut | `org.freedesktop.portal.GlobalShortcuts` (GNOME ≥ 48), shortcut id `open`, description "Open Convertino", preferred trigger `<Super><Alt>c`. |
-| Shortcut fallback | If the portal is missing, Preferences shows "Set a shortcut in Settings" with a button that opens Settings › Keyboard › Custom Shortcuts, and the command to use (`flatpak run io.github.djshiye.Convertino --toggle`). No root, no input grabs, no X11 code. |
-| Single instance | `GApplication` with D-Bus activation. `--toggle` opens or closes the ring. |
+| Global shortcut | `org.freedesktop.portal.GlobalShortcuts` (GNOME ≥ 48), shortcut id `open`, description "Open Convertino", preferred trigger `<Super><Alt>c`. The `Activated` signal's `activation_token` is used to focus the ring (section 3). |
+| Shortcut fallback | If the portal is missing, or if it gives no activation token, Preferences shows "Set a shortcut in Settings". Its button opens Settings › Keyboard › Custom Shortcuts and shows the command to use (`flatpak run io.github.djshiye.Convertino --toggle`). GNOME passes an activation token to commands it launches, so this route always focuses the ring. No root, no input grabs, no X11 code. |
+| Single instance | `GApplication` with D-Bus activation. `--toggle` opens or closes the ring and forwards its activation token. |
 | Files integration | `.desktop` file with `MimeType=` for every input in section 9, so **Open With › Convertino** works. |
-| Metadata | `.desktop`, metainfo with screenshots (mockups 03, 06 light and dark), symbolic and full-colour app icon. Must pass `flatpak-builder-lint` and `appstreamcli validate`. |
-| App icon | Full-colour: a white rounded square showing a ring of four coloured wedges around a down arrow, in the GNOME app icon style. Symbolic: the ring outline. To be drawn by Design in a follow-up PR. |
+| Metadata | `.desktop` and metainfo with screenshots (mockups 03 and 06, light and dark), symbolic and full-colour app icons. Must pass `flatpak-builder-lint` and `appstreamcli validate`. |
+| App icon | Draft in [`icons/`](icons/): [full colour](icons/io.github.djshiye.Convertino.svg), [symbolic](icons/io.github.djshiye.Convertino-symbolic.svg), [preview](icons/preview.png). A round dish in the GNOME icon style with four wedges in Adwaita blue, green, yellow and orange around a white hub with a down arrow. The symbolic version is the ring outline with the arrow. Final polish happens before the Flathub submission. |
 
 ## 14. Acceptance checklist for Build
 
 Each line is a pass/fail check.
 
-1. Ring appears under the pointer on GNOME 48/49/50 Wayland, fully inside the
-   work area near every screen edge and on a second monitor.
+1. Ring appears under the pointer, focused and on top of every other window,
+   on GNOME 48/49/50 Wayland, fully inside the work area near every screen
+   edge and on a second monitor. It never shows "Convertino is ready".
 2. Shortcut → visible ≤ 150 ms warm, ≤ 400 ms cold (measured from portal
    `Activated` to first frame, 20 runs, p95).
-3. Dropping each input type in section 9 shows exactly the listed wedges, in
-   order.
-4. Number keys convert; arrows, Tab, Home, End move; Esc and click outside
-   dismiss in every state but Idle; Idle collapses to the drop bubble on
-   focus loss.
-5. Orca speaks each line of 6.4 (recorded run).
-6. The whole flow works with no mouse: shortcut, Ctrl+O or Ctrl+V,
-   number key, Enter to open.
-7. Screenshots of states 01–09, light and dark, at 100% and 200% scale,
-   compared with the mockups; any visible difference over 2 px is a defect.
-8. All text pairs ≥ 4.5:1 and graphics ≥ 3:1, measured from those
-   screenshots with every GNOME accent colour.
-9. High contrast and Large Text: nothing clipped, nothing overlapping.
-10. Reduce Animation on: no animation at all.
-11. An existing output name gets ` (1)`; the source is never modified
-    (checksum before and after).
-12. Every error in section 8 can be triggered by a test file and shows the
+3. E1: with a maximised Files window, start a drag, press the shortcut, and
+   the ring opens above Files in Drag over; release converts.
+4. E2: copy a file in Files, press the shortcut, Ctrl+V, then a number key
+   converts. No mouse is used.
+5. Dropping or pasting each input type in section 9 shows exactly the listed
+   wedges, in order.
+6. Number keys convert; arrows, Tab, Home and End move; Esc and a click
+   outside dismiss in every state.
+7. Orca speaks each line of 6.4 (recorded run). The ring never closes by
+   itself.
+8. Screenshots of states 01–07 and mockups 09–11, light and dark, at 100%
+   and 200% scale, compared with the mockups. Any visible difference over
+   2 px is a defect.
+9. All text pairs ≥ 4.5:1 and graphics ≥ 3:1, including the focus ring and
+   the hint pill over a white window, measured from those screenshots with
+   every GNOME accent colour.
+10. High contrast and Large Text: nothing clipped, nothing overlapping; the
+    long-name and 4-line error cases match mockups 10 and 11.
+11. Reduce Animation on: no animation at all.
+12. Output: an existing name gets ` (1)`. The source is unchanged (checksum
+    before and after). Publishing works when Downloads is on a different
+    filesystem from the job dir (test with a tmpfs Downloads). A cancelled
+    or killed job leaves no partial file after the next start.
+13. Every error in section 8 can be triggered by a test file and shows the
     listed words.
-13. A converter with no network, no home access: `flatpak-spawn` arguments
-    checked in a test; a test file that tries to reach the network fails
-    closed.
-14. `flatpak-builder-lint` and `appstreamcli validate` pass.
+14. Sandbox: the backend can't open a network socket, can't read `~`, and
+    can't write outside the job dir (test with a backend stub that tries
+    each). A stub that allocates 3 GB is killed and shows "Not enough
+    memory". A file name like `-rf ;rm x.png` converts normally.
+15. Every budget in section 12 is met.
+16. `flatpak-builder-lint`, `appstreamcli validate` and `cargo deny check`
+    pass.
 
 ## 15. Open items for the Build spike
 
 These need a quick test on real GNOME before the design is final. Each has a
-fallback already designed, so none blocks Build from starting.
+fallback already designed, so none blocks Build from starting. Run them in
+this order.
 
-| Item | Question | Fallback |
-|---|---|---|
-| Drag-and-summon (E2) | Does GNOME deliver a portal shortcut while a Wayland drag is in progress? | E1 then drag. Remove E2 from the docs. |
-| Pointer position on map | Does Mutter send `wl_pointer.enter` with coordinates when the maximised surface maps under the pointer, with no motion? | Ring centres on the work area until the first motion, then glides (120 ms) to the pointer. |
-| Clipboard file lists into the sandbox | Does Files' copy reach a Flatpak app as a portal file transfer? | Ctrl+V hint hidden; Ctrl+O and Open With remain. |
-| Idle memory | Can the hidden GTK window stay under 30 MB? | Drop the window after 5 min idle (section 12). |
+| # | Item | Question | Fallback |
+|---|---|---|---|
+| S1 | Drag and summon (E1) | Does GNOME 48–50 deliver a portal shortcut (and a custom shortcut) while a Wayland drag is in progress, and does the new window receive the ongoing drag? | E2, E3 and E4 become the main flows; the first-run dialog teaches copy and paste instead. Drag still works when the ring isn't covered, and through GNOME's own move: drag onto Convertino's preview in Activities, which raises it. |
+| S2 | Focus on activation | Does GNOME 48–50 include `activation_token` in `GlobalShortcuts.Activated`, and does `gtk_window_set_startup_id()` with it map the window focused and on top? | Use the custom-shortcut route (section 13), which always carries a token. The first-run dialog sets that up when S2 fails. |
+| S3 | Exposing portal paths | Does `flatpak-spawn --sandbox-expose-path-ro` accept `/run/flatpak/doc/…` paths? | Copy the input into the job dir first (section 11). |
+| S4 | Pointer position on map | Does Mutter send `wl_pointer.enter` with coordinates when the maximised surface maps under the pointer, with no motion? | Centre on the work area until the first motion, then glide (120 ms) to the pointer. E1 doesn't depend on this, because the drag gives the position. |
+| S5 | Clipboard file lists into the sandbox | Does a copy in Files reach a Flatpak app as a portal file transfer? | Hide the Ctrl+V hint; Ctrl+O and Open With remain. |
+| S6 | LibreOffice cold start | Is 10-page DOCX → PDF ≤ 5 s cold in a fresh sub-sandbox with a fresh profile? | Keep one prepared LibreOffice profile per user (no documents in it) and copy it into each job. |
+| S7 | Idle memory | Can the hidden GTK window stay under 30 MB? | Drop the window after 5 min idle (section 12). |
