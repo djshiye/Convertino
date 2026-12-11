@@ -131,19 +131,8 @@ modules:
 
   # ---- Audio and video: FFmpeg and its codecs -----------------------------
 
-  - name: opus
-    # Opus audio (encode and decode).
-    buildsystem: meson
-    config-opts:
-      - -Dbuildtype=release
-      - -Ddocs=disabled
-      - -Dtests=disabled
-      - -Dextra-programs=disabled
-    sources:
-      - type: git
-        url: https://github.com/xiph/opus.git
-        tag: v1.6.1
-        commit: 22244de5a79bd1d6d623c32e72bf1954b56235be
+  # Opus comes from the GNOME runtime (the Freedesktop SDK's libopus); its
+  # git source lacks the DNN model files the build needs.
 
   - name: lame
     # MP3 encoder (the library only, no command line program).
