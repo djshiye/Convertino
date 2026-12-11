@@ -366,10 +366,11 @@ def s_error(t):
 
 
 def s_prefs(t):
-    PW, PH = 560, 580
+    PW, PH = 560, 630
     rows = [
         ("Shortcut", None),
         ("Open Convertino", "kbd:Super+Alt+C"),
+        ("Open the ring now", "go:"),
         ("Output", None),
         ("Save converted files in", "drop:Downloads"),
         ("If a file with that name exists", "drop:Keep both"),
@@ -410,6 +411,8 @@ def s_prefs(t):
             elif kind == "drop":
                 out.append(text(x1 - 38, ry + 31, val, 14, 500, t["fg2"], "end"))
                 out.append(f'<path d="M{x1-30},{ry+23} l5,5 l5,-5" fill="none" stroke="{t["fg2"]}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>')
+            elif kind == "go":
+                out.append(f'<path d="M{x1-26},{ry+21} l5,5 l-5,5" fill="none" stroke="{t["fg2"]}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>')
             elif kind == "sw":
                 on = val == "on"
                 out.append(f'<rect x="{x1-62}" y="{ry+14}" width="46" height="24" rx="12" fill="{t["accent_strong"] if on else t["switch_off"]}"/>')

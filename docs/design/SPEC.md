@@ -138,7 +138,7 @@ pointer is on, and the ring is drawn at the pointer inside it.
 |---|---|---|---|---|
 | 01 | Idle | Dashed accent circle, folder icon, "Choose a file", "or press Ctrl+V". The whole hub is a button that opens the chooser. | Seven family wedges (Images, Video, Audio, PDF, Documents, Markdown, Sheets) in a muted fill. Each opens a filtered chooser. | 02, 03, closed |
 | 02 | Drag over | Accent tint and border, "Release to convert" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file". | Detected family marked with the focus ring, others at 38% opacity. | 03, 07, 01 |
-| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". | 2 to 8 target wedges showing just the format name. The hovered or selected wedge fills with the active accent and adds a plain second line ("Photos, small"). | 05, closed |
+| 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". | 2 to 8 target wedges showing just the format name. The hovered or selected wedge fills with the active accent and adds a plain second line ("Photos, small"). Touch has no hover, so when the last input was a touchscreen every wedge shows its second line. | 05, closed |
 | 04 | Menu, keyboard | Same as 03. | Selected wedge filled, plus the focus ring: a 2 px `--window-fg-color` line with a 2 px surface-coloured halo on each side. Key numbers 1–8 fade in on the rim from the first key press, and stay hidden for pointer-only use (mockup 04). | 05, closed |
 | 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | 06, 07, 03 (cancel) |
 | 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested). | closed, 03 (new drop or paste) |
@@ -355,7 +355,7 @@ anything else on the clipboard are never read.
 |---|---|---|---|
 | Window | `dialog` | "Convertino" | Description: "Choose or drop a file to convert it" |
 | Ring | `menu` (Menu states), `group` (Idle) | "Formats for holiday.heic" | |
-| Target wedge | `menu-item` | "JPEG, photos, small" | `aria-keyshortcuts` "1"; position "1 of 8" from the menu role |
+| Target wedge | `menu-item` | "JPEG, photos, small" (always includes the second line, even when it isn't drawn) | `aria-keyshortcuts` "1"; position "1 of 8" from the menu role |
 | Family wedge | `button` | "Choose an image…" | |
 | Hub | `button` (Idle), `img` (Menu) | "Choose a file…" / "holiday.heic, HEIC image, 4.2 MB" | |
 | Progress | `progress-bar` | "Converting to JPEG" | value now/min/max updated |
@@ -608,6 +608,7 @@ hidden. They are never shown greyed out.
 | Group | Row | Control | Default |
 |---|---|---|---|
 | Shortcut | Open Convertino | `AdwActionRow` showing the keys, activates the portal's configure dialog | Super+Alt+C |
+| Shortcut | Open the ring now | `AdwActionRow`, activatable, opens the ring centred on the window | – |
 | Output | Save converted files in | `AdwComboRow`: Downloads, Next to the Original, Ask Every Time | Downloads |
 | Output | If a file with that name exists | `AdwComboRow`: Keep Both, Ask | Keep Both |
 | Privacy | Remove location from photos | `AdwSwitchRow` | On |
@@ -635,6 +636,15 @@ Shortcut…** and walks the user through the custom shortcut instead. The
 secondary button is **Skip**: it closes the dialog, and the shortcut can be
 set later in Preferences. The shortcut keys in the copy always show the
 shortcut actually bound.
+
+### 10.3 Launching from the app grid
+
+The ring has no buttons, so the app grid is the pointer route to settings.
+Opening Convertino from the app grid (or from Activities search, or
+`convertino` with no file) after the first run opens **Preferences**
+(mockup 08) as a normal window. Its Shortcut group has an "Open the ring
+now" row that opens the ring when clicked. The first run shows the
+first-run dialog (10.2) instead.
 
 ## 11. Security and privacy
 
