@@ -32,13 +32,11 @@ jobs:
 
       - name: Install build and conversion tools
         run: |
+          # The package list is shared with the README: build-aux/deps.sh.
+          # DEPS_HEADLESS=1 picks the smaller no-GUI LibreOffice.
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            libgtk-4-dev libadwaita-1-dev bubblewrap ffmpeg pandoc \
-            libreoffice-writer-nogui libreoffice-calc-nogui poppler-utils \
-            libheif-examples libheif-plugin-x265 libheif-plugin-libde265 \
-            libheif-plugin-aomenc libheif-plugin-dav1d \
-            desktop-file-utils appstream
+            $(DEPS_HEADLESS=1 build-aux/deps.sh ubuntu)
           # Ubuntu 24.04 runners block unprivileged user namespaces, which
           # Bubblewrap needs. This changes the CI runner only, not the app.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
