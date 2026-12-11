@@ -77,18 +77,24 @@ the first-run text, so they can never disagree.
 1. User starts dragging `holiday.heic` in Files.
 2. Still holding it, the user presses **Super+Alt+C**. The ring maps on top,
    centred on the pointer, in ≤ 150 ms warm (mockup 09). Because the drag is
-   already over the new surface, it opens straight into **Drag over**: the
-   hub is accent-tinted and says "Release to convert", and the detected
-   family wedge is outlined while the others fade (mockup 02).
-3. User releases. Wedges for that file's targets fan out (mockup 03).
-4. User clicks a wedge or presses its number. Conversion starts at once.
+   already over the new surface, it opens straight into **Drag over**. The
+   file's type is read during the hover, so the ring shows the file's
+   **target** wedges at once, and the hub is accent-tinted and says "Release
+   on a format" (mockup 02).
+3. User moves toward a wedge, which fills as in Menu, and **releases on
+   it**. Conversion starts at once: one press, one shortcut, one release.
+   Releasing on the hub instead goes to Menu (03) and waits for a click, as
+   before.
+4. In Menu, the user clicks a wedge, presses its number, or presses
+   anywhere in the ring and flicks toward a wedge, then releases (6.5).
+   Conversion starts at once.
    The chosen wedge stays lit, the others fade, and the hub becomes a
    progress ring with percent and time left, plus a **Cancel** button
    (mockup 05).
 5. On success, the hub shows a check, the ring names the new file and where
    it went, and offers **Show in Files** and **Open** (mockup 06). **Open**
    has focus, so Enter opens the file.
-6. The ring closes on Esc, a click outside, the close button or the shortcut.
+6. The ring closes on Esc, a click outside or the shortcut.
    It never closes by itself, so nothing disappears while someone is still
    reading it or Orca is still speaking.
 
@@ -137,11 +143,11 @@ pointer is on, and the ring is drawn at the pointer inside it.
 | # | State | Hub | Ring | Leaves to |
 |---|---|---|---|---|
 | 01 | Idle | Dashed accent circle, folder icon, "Choose a file", "or press Ctrl+V". The whole hub is a button that opens the chooser. | Seven family wedges (Images, Video, Audio, PDF, Documents, Markdown, Sheets) in a muted fill. Each opens a filtered chooser. | 02, 03, closed |
-| 02 | Drag over | Accent tint and border, "Release to convert" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file". | Detected family marked with the focus ring, others at 38% opacity. | 03, 07, 01 |
+| 02 | Drag over | Accent tint and border, "Release on a format" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file", and no wedges. | The file's target wedges, exactly as in Menu. The wedge under the pointer fills with the accent and shows its second line. If the type can't be read during hover (spike S1), the hub says "Release to choose" and no wedges show until the drop. | 06 via 05 (release on a wedge), 03 (release on the hub), 07, 01 |
 | 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". | 2 to 8 target wedges showing just the format name. The hovered or selected wedge fills with the active accent and adds a plain second line ("Photos, small"). Touch has no hover, so when the last input was a touchscreen every wedge shows its second line. | 05, closed |
 | 04 | Menu, keyboard | Same as 03. | Selected wedge filled, plus the focus ring: a 2 px `--window-fg-color` line with a 2 px surface-coloured halo on each side. Key numbers 1–8 fade in on the rim from the first key press, and stay hidden for pointer-only use (mockup 04). | 05, closed |
 | 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | 06, 07, 03 (cancel) |
-| 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested). | closed, 03 (new drop or paste) |
+| 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested), in the lower ring where the pointer rests after a choice. Nothing in the ring moves when this state appears. | closed, 03 (new drop or paste) |
 | 07 | Error | Error icon on an error tint, "Couldn't convert". | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | 03, closed |
 
 Extra mockups: 09 shows E1 over a Files window, 10 shows a 60-character file
@@ -305,7 +311,7 @@ overshoot.
 | Moment | Animation |
 |---|---|
 | Open | Opacity 0 → 1, 120 ms. **No scale**: Mutter already plays its own map animation on normal windows, and two zooms would stack. Spike S8 checks the result; if Mutter's zoom alone looks right, our fade is dropped too and the ring appears instantly inside Mutter's animation. |
-| Wedges fan out (Idle → Menu) | Each wedge fades and grows from the hub, 140 ms, 12 ms stagger clockwise |
+| Wedges fan out (Idle → Menu, or on open in Drag over) | Each wedge fades and grows from the hub, 120 ms, 4 ms stagger clockwise, so the last of 8 lands by 148 ms. **Wedges take hover, clicks and releases from their first frame**, whatever the animation state, so practised users never wait for it. |
 | Hover | Fill change 80 ms |
 | Progress | Ring sweeps continuously, no jumps |
 | Success | Check draws in 200 ms |
@@ -325,7 +331,8 @@ Animation), every animation is instant. No exceptions.
 | Ctrl+V | Load copied files | Replace file | – | Load and start over | Load and start over |
 | Ctrl+O | Open chooser | Open chooser | – | Open chooser | Open chooser |
 | 1–8 | Open chooser for family N | **Convert** to target N | – | – | – |
-| ← → / ↑ ↓ / Tab, Shift+Tab | Move between hub and family wedges | Move clockwise / anticlockwise | Focus Cancel | Move between buttons | Move between buttons |
+| ↑ → ↓ ← | Move to the family wedge nearest that direction | Jump to the wedge nearest that direction (↑ = 12 o'clock, ↓ = 6 o'clock) | Focus Cancel | Move between buttons | Move between buttons |
+| Tab, Shift+Tab | Move clockwise / anticlockwise, then the hub | Move clockwise / anticlockwise | Focus Cancel | Move between buttons | Move between buttons |
 | Home / End | First / last wedge | First / last wedge | – | – | – |
 | Enter, Space | Activate | Convert selected | Cancel (on button) | Activate focused (Open by default) | Activate focused |
 | Shift+F10, Menu | – | Options popover for selected wedge | – | – | – |
@@ -333,8 +340,12 @@ Animation), every animation is instant. No exceptions.
 | Ctrl+? | Shortcuts dialog (`AdwShortcutsDialog`) | same | same | same | same |
 
 Number keys convert straight away, so keyboard users also get one choice.
-When opened by the shortcut, focus starts on the hub (Idle) or the first
-wedge (Menu). Focus is always visible (focus ring drawn whenever the last
+When opened by the shortcut, focus starts on the hub (Idle). In Menu it
+starts on **the target last used for this input type** (HEIC, DOCX and so
+on), so Enter repeats the last conversion; with no history, the 12 o'clock
+wedge. The order of wedges never changes because of use: the memory only
+moves focus, never a wedge. It is stored in GSettings, locally, as one
+format pair per input type (no file names). Focus is always visible (focus ring drawn whenever the last
 input was a key, per GTK's focus-visible rule).
 
 With no hint bar on screen, keys are discoverable in four places: the key
@@ -370,7 +381,7 @@ Use `gtk_accessible_announce` (GTK ≥ 4.14) with polite priority unless noted.
 
 | Moment | Announcement |
 |---|---|
-| Open | "Convertino. Press Control V to paste a copied file, or Control O to choose one." (In Drag over: "Convertino. Release to convert.") |
+| Open | "Convertino. Press Control V to paste a copied file, or Control O to choose one." (In Drag over: "Convertino. holiday.heic. 8 formats. Release on a format.") |
 | File loaded | "holiday.heic loaded. 8 formats. JPEG, 1 of 8. Press a number to convert, or Escape to close." |
 | Unsupported | (assertive) "Can't convert ZIP files." |
 | Ctrl+V with no files on the clipboard | (assertive) "Nothing to paste. Copy a file in Files first." |
@@ -378,6 +389,27 @@ Use `gtk_accessible_announce` (GTK ≥ 4.14) with polite priority unless noted.
 | Success | (assertive) "Converted. holiday.jpg saved in Downloads. Open button." |
 | Error | (assertive) The error title and fix, as shown. |
 | Cancelled | "Conversion cancelled." |
+
+### 6.5 Pointer selection by direction
+
+Selection depends on **direction**, not exact position, as in classic pie
+menus:
+
+- Outside the hub, a point belongs to the wedge whose angle it is in. The
+  4 px drawn gaps are split between neighbours, so there are no dead pixels
+  between wedges. Hover highlight follows the same rule, so what lights up
+  is what you get.
+- For **releases** (a drop in Drag over, or a press-flick-release in Menu),
+  each wedge's sector reaches 64 px past the rim, to catch fast movements
+  that overshoot. A plain **click** outside the rim still dismisses, in every
+  state.
+- **Press, flick, release:** in Menu, pressing anywhere in the ring, moving
+  toward a wedge and releasing selects it, using the same rules. It is the
+  same motion as dropping in E1, so both flows train one habit. Clicking
+  still works, and nothing about it is drawn.
+- Each wedge's `contains()` implements the angle rule for hit-testing; the
+  64 px release margin is handled by the ring's drop target and drag
+  gesture, never by click handling.
 
 ## 7. Output and results
 
@@ -698,7 +730,7 @@ The source file is opened read-only and never written. Multi-file outputs
 
 | Budget | Target |
 |---|---|
-| Shortcut to ring visible, warm | ≤ 150 ms |
+| Shortcut to ring visible, warm | ≤ 150 ms (hard limit); aim for ≤ 100 ms |
 | Shortcut to ring visible, cold | ≤ 400 ms |
 | Drop or paste to wedges shown | ≤ 100 ms (type sniffing reads ≤ 64 KB) |
 | Resident process when idle | ≤ 30 MB RSS, 0% CPU, no timers |
@@ -784,10 +816,31 @@ Each line is a pass/fail check.
 18. S1 result recorded for GNOME 48, 49 and 50. With `drag_and_summon` off,
     the first-run dialog shows the copy-and-paste text and no E1 UI is
     reachable.
-19. `flatpak-builder-lint`, `appstreamcli validate` and `cargo deny check`
+19. E1 drop on a format: hold `holiday.heic`, press the shortcut, release on
+    the JPEG wedge, and a JPEG is produced. Releasing on the hub goes to
+    Menu.
+20. Hit-testing (unit test): every angle outside the hub maps to exactly
+    one wedge; a release at radius 250 on a wedge's angle selects it; a
+    click at radius 250 dismisses.
+21. A scripted press-flick-release toward wedge 8, starting 30 ms after the
+    fan-out begins, selects wedge 8.
+22. Arrows: in Menu, ↓ selects the wedge nearest 6 o'clock.
+23. Last choice: convert a HEIC to PNG; the next HEIC, pasted, then Enter,
+    gives PNG. The wedge order is unchanged.
+24. Sticky Keys on (Settings › Accessibility › Typing): pressing Super, Alt
+    and C one at a time opens the ring.
+25. WCAG 2.5.7: every action that can be done by dragging can also be done
+    with single clicks (E2, E3). Tremor check: clicks with ±8 px simulated
+    jitter at the wedge centres never select the wrong wedge.
+26. `flatpak-builder-lint`, `appstreamcli validate` and `cargo deny check`
     pass.
 
 ## 15. Open items for the Build spike
+
+**Pending decision, not yet in this spec:** a fixed position and number key
+for every format within its family, with an empty notch where the file's
+own format would be (ergonomics research, R1). It waits for Dino's OK,
+because the notch is visible.
 
 These need a quick test on real GNOME before the design is final. Each has a
 fallback already designed, so none blocks Build from starting. Run them in
@@ -795,7 +848,7 @@ this order.
 
 | # | Item | Question | Fallback |
 |---|---|---|---|
-| S1 | Drag and summon (E1) | Does GNOME 48–50 deliver a portal shortcut (and a custom shortcut) while a Wayland drag is in progress, and does the new window receive the ongoing drag? | E2, E3 and E4 become the main flows; the first-run dialog teaches copy and paste instead. Drag still works when the ring isn't covered, and through GNOME's own move: drag onto Convertino's preview in Activities, which raises it. |
+| S1 | Drag and summon (E1) | Does GNOME 48–50 deliver a portal shortcut (and a custom shortcut) while a Wayland drag is in progress, does the new window receive the ongoing drag, and can the file list be read **during hover** (`GtkDropTarget:preload`, portal file transfer) from Files? Drag over's target wedges and drop-on-a-format need the hover read. | E2, E3 and E4 become the main flows; the first-run dialog teaches copy and paste instead. Drag still works when the ring isn't covered, and through GNOME's own move: drag onto Convertino's preview in Activities, which raises it. |
 | S2 | Focus on activation | Does GNOME 48–50 include `activation_token` in `GlobalShortcuts.Activated`, and does `gtk_window_set_startup_id()` with it map the window focused and on top? | Use the custom-shortcut route (section 13), which always carries a token. The first-run dialog sets that up when S2 fails. |
 | S3 | Exposing portal paths | Does `flatpak-spawn --sandbox-expose-path-ro` accept `/run/flatpak/doc/…` paths? | Copy the input into the job dir first (section 11). |
 | S4 | Pointer position on map | Does Mutter send `wl_pointer.enter` with coordinates when the maximised surface maps under the pointer, with no motion? | Centre on the work area until the first motion, then glide (120 ms) to the pointer. E1 doesn't depend on this, because the drag gives the position. |

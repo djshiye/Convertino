@@ -291,8 +291,8 @@ def s_idle(t):
 
 def drag_hub(t):
     # Hub text sits above centre; the pointer and the drag icon occupy the centre.
-    return (text(CX, CY - 34, "Release to", 13, 500, t["fg2"])
-            + text(CX, CY - 16, "convert", 15, 700, t["fg"])
+    return (text(CX, CY - 34, "Release on", 13, 500, t["fg2"])
+            + text(CX, CY - 16, "a format", 15, 700, t["fg"])
             + f'<g opacity="0.9">' + thumb(t, CX + 14, CY + 30, 44, 34) + '</g>'
             + f'<path d="M{CX},{CY} l0,18 l5,-5 l4,9 l3,-1.5 l-4,-9 l7,0z" fill="#000" stroke="#fff" '
               f'stroke-width="1.5" stroke-linejoin="round"/>')
@@ -300,7 +300,7 @@ def drag_hub(t):
 
 def s_drag(t):
     inner = drag_hub(t)
-    body = (surface(t) + wedges(t, FAMILIES, dim_all=True, faded=0, focus=0, numbers=False)
+    body = (surface(t) + wedges(t, IMAGE_TARGETS)
             + hub(t, inner, fill=t["accent_tint"], stroke=t["accent"]) + corner_buttons(t)
             + hint_pill(t, [(["Esc"], "Cancel")]))
     return frame(t, body, "Drag over: image detected")
@@ -465,7 +465,7 @@ def s_summon(t):
         op = 0.35 if n == "holiday.heic" else 1
         out.append(f'<g opacity="{op}">' + thumb(t, cx, cy, 72, 56) + text(cx, cy + 50, n, 12, 500, t["fg"]) + "</g>")
     # the ring, on top, under the pointer
-    ring = (surface(t) + wedges(t, FAMILIES, dim_all=True, faded=0, focus=0, numbers=False)
+    ring = (surface(t) + wedges(t, IMAGE_TARGETS)
             + hub(t, drag_hub(t), fill=t["accent_tint"], stroke=t["accent"])
             + corner_buttons(t) + hint_pill(t, [(["Esc"], "Cancel")]))
     out.append(f'<g transform="translate({dx},{dy})">{ring}</g>')
