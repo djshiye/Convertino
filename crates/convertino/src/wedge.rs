@@ -1,5 +1,7 @@
-//! One wedge of the ring: a real, focusable widget whose shape is the
-//! wedge itself, so hover, clicks, focus and screen readers all follow it.
+//! One wedge of the ring: a real, focusable widget whose shape is its
+//! sector, so focus and screen readers follow it. Pointer hover and clicks
+//! are handled by the ring as a whole (selection by direction with
+//! magnetism, design spec 6.5), which tells each wedge whether it is lit.
 
 use std::cell::{Cell, RefCell};
 
@@ -16,6 +18,10 @@ pub struct Palette {
     pub fg: gdk::RGBA,
     /// Ring surface, used for the focus ring's halo.
     pub surface: gdk::RGBA,
+    /// Outline in high contrast.
+    pub border: gdk::RGBA,
+    /// High contrast is on (spec 5.4).
+    pub high_contrast: bool,
 }
 
 impl Default for Palette {
@@ -23,6 +29,30 @@ impl Default for Palette {
         Palette {
             fg: gdk::RGBA::BLACK,
             surface: gdk::RGBA::WHITE,
+            border: gdk::RGBA::BLACK,
+            high_contrast: false,
+        }
+    }
+}
+
+/// Where a wedge sits, in compass degrees (0 at 12 o'clock, clockwise).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sector {
+    /// Start of the sector.
+    pub start: f32,
+    /// End of the sector, greater than `start`.
+    pub end: f32,
+    /// Where the label and key number sit: the slot's own compass angle,
+    /// so a format's label never moves between inputs (spec 9.8).
+    pub label: f32,
+}
+
+impl Default for Sector {
+    fn default() -> Self {
+        Sector {
+            start: -22.5,
+            end: 22.5,
+            label: 0.0,
         }
     }
 }
@@ -32,10 +62,12 @@ mod imp {
 
     #[derive(Default)]
     pub struct Wedge {
-        pub index: Cell<usize>,
-        pub count: Cell<usize>,
+        pub sector: Cell<Sector>,
         pub scale: Cell<f32>,
         pub palette: Cell<Palette>,
+        /// 0 to 1 while fanning out (spec 5.7); 1 at rest.
+        pub reveal: Cell<f32>,
+        pub notch: Cell<bool>,
         pub content: RefCell<Option<gtk::Box>>,
         pub icon: RefCell<Option<gtk::Image>>,
         pub name: RefCell<Option<gtk::Label>>,
@@ -43,6 +75,8 @@ mod imp {
         pub rim: RefCell<Option<gtk::Label>>,
         /// False when Large Text leaves no room for the second line.
         pub hint_fits: Cell<bool>,
+        /// Touch input: every wedge shows its second line (spec 4, 03).
+        pub hint_always: Cell<bool>,
         pub on_activate: RefCell<Option<Box<dyn Fn()>>>,
     }
 
@@ -62,7 +96,7 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             self.scale.set(1.0);
-            self.count.set(1);
+            self.reveal.set(1.0);
             self.hint_fits.set(true);
             obj.set_focusable(true);
             obj.set_overflow(gtk::Overflow::Visible);
@@ -91,39 +125,8 @@ mod imp {
             rim.set_can_target(false);
             rim.set_parent(&*obj);
 
-            let click = gtk::GestureClick::new();
-            click.connect_released(glib::clone!(
-                #[weak]
-                obj,
-                move |g, _, x, y| {
-                    if obj.contains(x, y) {
-                        g.set_state(gtk::EventSequenceState::Claimed);
-                        obj.activate_wedge();
-                    }
-                }
-            ));
-            obj.add_controller(click);
-
-            let motion = gtk::EventControllerMotion::new();
-            motion.connect_enter(glib::clone!(
-                #[weak]
-                obj,
-                move |_, _, _| {
-                    obj.add_css_class("hover");
-                    obj.refresh_hint();
-                }
-            ));
-            motion.connect_leave(glib::clone!(
-                #[weak]
-                obj,
-                move |_| {
-                    obj.remove_css_class("hover");
-                    obj.refresh_hint();
-                }
-            ));
-            obj.add_controller(motion);
-            // The second line shows only on the hovered or selected wedge
-            // (design spec 1.7), so follow focus changes too.
+            // The second line shows only on the lit or keyboard-selected
+            // wedge (spec 1.7), so follow focus changes too.
             obj.connect_state_flags_changed(|w, _| w.refresh_hint());
 
             self.content.replace(Some(content));
@@ -151,16 +154,15 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let s = self.scale.get();
+            let sec = self.sector.get();
             let (cx, cy) = (width as f32 / 2.0, height as f32 / 2.0);
-            let mid = geometry::mid_angle(self.index.get(), self.count.get());
+            let half = ((sec.end - sec.start) / 2.0).to_radians();
+            let label = sec.label.to_radians();
             let place = |w: &gtk::Widget, radius: f32| {
                 let (_, nat) = w.preferred_size();
-                let (dx, dy) = geometry::polar(mid, radius * s);
-                let max_w = (2.0
-                    * radius
-                    * s
-                    * (std::f32::consts::PI / self.count.get().max(2) as f32).sin())
-                .max(40.0 * s);
+                let (dx, dy) = geometry::polar(label, radius * s);
+                let max_w =
+                    (2.0 * radius * s * half.min(std::f32::consts::FRAC_PI_2).sin()).max(40.0 * s);
                 let w_px = (nat.width() as f32).min(max_w).max(1.0);
                 let h_px = nat.height() as f32;
                 let t = gsk::Transform::new().translate(&graphene::Point::new(
@@ -177,51 +179,75 @@ mod imp {
             }
         }
 
+        /// The angle rule of spec 6.5: the whole sector from the hub to the
+        /// rim, gaps split between neighbours, so there are no dead pixels.
         fn contains(&self, x: f64, y: f64) -> bool {
             let obj = self.obj();
             let s = self.scale.get();
             let dx = (x as f32 - obj.width() as f32 / 2.0) / s;
             let dy = (y as f32 - obj.height() as f32 / 2.0) / s;
-            geometry::wedge_contains(dx, dy, self.index.get(), self.count.get())
+            let (a, r) = geometry::compass(dx, dy);
+            let sec = self.sector.get();
+            geometry::in_band(r, false) && crate::slots::within(a, sec.start, sec.end, 0.0)
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
+            let reveal = self.reveal.get();
+            if reveal <= 0.0 {
+                return;
+            }
+            let fan = reveal < 1.0;
+            if fan {
+                // Grow from the hub while fading in (spec 5.7).
+                let (cx, cy) = (obj.width() as f32 / 2.0, obj.height() as f32 / 2.0);
+                let k = 0.82 + 0.18 * reveal;
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(cx, cy));
+                snapshot.scale(k, k);
+                snapshot.translate(&graphene::Point::new(-cx, -cy));
+                snapshot.push_opacity(f64::from(reveal));
+            }
             let path = self.path();
             snapshot.append_fill(&path, gsk::FillRule::Winding, &obj.color());
+            let pal = self.palette.get();
+            let s = self.scale.get();
+            if pal.high_contrast {
+                snapshot.append_stroke(&path, &gsk::Stroke::new(1.0 * s), &pal.border);
+            }
             // The same state flag CSS uses for :focus-visible, so the fill
             // and the ring always agree.
             if obj.state_flags().contains(gtk::StateFlags::FOCUS_VISIBLE) {
                 // A 2 px line with a 2 px halo on each side, readable on a
-                // filled accent wedge and on a plain one (design spec 5.2).
-                let pal = self.palette.get();
-                let s = self.scale.get();
+                // filled accent wedge and on a plain one (spec 5.2).
                 snapshot.append_stroke(&path, &gsk::Stroke::new(6.0 * s), &pal.surface);
                 snapshot.append_stroke(&path, &gsk::Stroke::new(2.0 * s), &pal.fg);
             }
-            if let Some(c) = self.content.borrow().as_ref() {
-                obj.snapshot_child(c, snapshot);
+            if !self.notch.get() {
+                if let Some(c) = self.content.borrow().as_ref() {
+                    obj.snapshot_child(c, snapshot);
+                }
+                if let Some(r) = self.rim.borrow().as_ref() {
+                    obj.snapshot_child(r, snapshot);
+                }
             }
-            if let Some(r) = self.rim.borrow().as_ref() {
-                obj.snapshot_child(r, snapshot);
+            if fan {
+                snapshot.pop();
+                snapshot.restore();
             }
         }
     }
 
     impl Wedge {
-        /// The wedge outline, with straight gaps to its neighbours.
+        /// The drawn wedge outline, with straight gaps to its neighbours.
         pub fn path(&self) -> gsk::Path {
             let obj = self.obj();
             let s = self.scale.get();
             let (cx, cy) = (obj.width() as f32 / 2.0, obj.height() as f32 / 2.0);
             let (ri, ro) = (INNER_R * s, OUTER_R * s);
+            let sec = self.sector.get();
+            let (a0, a1) = (sec.start.to_radians(), sec.end.to_radians());
             let b = gsk::PathBuilder::new();
-            if self.count.get() <= 1 {
-                b.add_circle(&graphene::Point::new(cx, cy), ro);
-                b.add_circle(&graphene::Point::new(cx, cy), ri);
-                return b.to_path();
-            }
-            let (a0, a1) = geometry::sector(self.index.get(), self.count.get());
             let (io, ii) = (
                 geometry::edge_inset(ro, GAP * s),
                 geometry::edge_inset(ri, GAP * s),
@@ -230,14 +256,15 @@ mod imp {
                 let (x, y) = geometry::polar(a, r);
                 (cx + x, cy + y)
             };
+            let large = (a1 - a0) > std::f32::consts::PI;
             let (x, y) = pt(a0 + io, ro);
             b.move_to(x, y);
             let (x, y) = pt(a1 - io, ro);
-            b.svg_arc_to(ro, ro, 0.0, false, true, x, y);
+            b.svg_arc_to(ro, ro, 0.0, large, true, x, y);
             let (x, y) = pt(a1 - ii, ri);
             b.line_to(x, y);
             let (x, y) = pt(a0 + ii, ri);
-            b.svg_arc_to(ri, ri, 0.0, false, false, x, y);
+            b.svg_arc_to(ri, ri, 0.0, large, false, x, y);
             b.close();
             b.to_path()
         }
@@ -259,18 +286,54 @@ impl Wedge {
             .build()
     }
 
-    /// Sets the wedge's place in the ring and the size factor.
-    pub fn set_slot(&self, index: usize, count: usize, scale: f32) {
+    /// Sets the wedge's sector and the size factor.
+    pub fn set_sector(&self, sector: Sector, scale: f32) {
         let imp = self.imp();
-        imp.index.set(index);
-        imp.count.set(count.max(1));
+        imp.sector.set(sector);
         imp.scale.set(scale);
         self.queue_resize();
     }
 
-    /// Sets the colours used for the focus ring.
+    /// Sets the size factor (Large Text).
+    pub fn set_scale(&self, scale: f32) {
+        self.imp().scale.set(scale);
+        self.queue_resize();
+    }
+
+    /// The wedge's sector.
+    pub fn sector(&self) -> Sector {
+        self.imp().sector.get()
+    }
+
+    /// Makes this slot a notch (spec 5.1): drawn at 32%, no label, no
+    /// number, never focused or selected, and hidden from screen readers.
+    pub fn set_notch(&self, notch: bool) {
+        self.imp().notch.set(notch);
+        if notch {
+            self.add_css_class("notch");
+        } else {
+            self.remove_css_class("notch");
+        }
+        self.set_focusable(!notch);
+        self.set_can_target(!notch);
+        self.queue_draw();
+    }
+
+    /// Whether this slot is a notch.
+    pub fn is_notch(&self) -> bool {
+        self.imp().notch.get()
+    }
+
+    /// Fan-out progress, 0 to 1 (spec 5.7). Input works at any value.
+    pub fn set_reveal(&self, r: f32) {
+        self.imp().reveal.set(r.clamp(0.0, 1.0));
+        self.queue_draw();
+    }
+
+    /// Sets the colours used for the focus ring and high contrast.
     pub fn set_palette(&self, p: Palette) {
         self.imp().palette.set(p);
+        self.queue_draw();
     }
 
     /// Sets the format name, hint line, optional icon and rim number.
@@ -294,21 +357,41 @@ impl Wedge {
         self.queue_resize();
     }
 
-    /// Hides the second line when it does not fit (Large Text, design
-    /// spec 5.4), even on the selected wedge.
+    /// Hides the second line when it does not fit (Large Text, spec 5.4),
+    /// even on the selected wedge.
     pub fn set_hint_fits(&self, fits: bool) {
         self.imp().hint_fits.set(fits);
         self.refresh_hint();
     }
 
-    /// Shows the second line only on a hovered, keyboard-selected or
-    /// active wedge.
+    /// Shows the second line on every wedge (last input was touch).
+    pub fn set_hint_always(&self, always: bool) {
+        self.imp().hint_always.set(always);
+        self.refresh_hint();
+    }
+
+    /// Lights the wedge as the pointer's selection (or clears it).
+    pub fn set_lit(&self, lit: bool) {
+        if lit == self.has_css_class("hover") {
+            return;
+        }
+        if lit {
+            self.add_css_class("hover");
+        } else {
+            self.remove_css_class("hover");
+        }
+        self.refresh_hint();
+    }
+
+    /// Shows the second line only on a lit, keyboard-selected or active
+    /// wedge, or on every wedge after touch input.
     pub fn refresh_hint(&self) {
         let imp = self.imp();
         let Some(l) = imp.hint.borrow().clone() else {
             return;
         };
-        let selected = self.has_css_class("hover")
+        let selected = imp.hint_always.get()
+            || self.has_css_class("hover")
             || self.has_css_class("active")
             || self.state_flags().contains(gtk::StateFlags::FOCUS_VISIBLE);
         let show = imp.hint_fits.get() && selected && !l.label().is_empty();
@@ -318,14 +401,22 @@ impl Wedge {
         }
     }
 
-    /// Runs `f` when the wedge is clicked or activated from the keyboard.
+    /// Sets the accessible name and the key that activates the wedge.
+    pub fn set_accessible_role_label(&self, name: &str, key: &str) {
+        self.update_property(&[
+            gtk::accessible::Property::Label(name),
+            gtk::accessible::Property::KeyShortcuts(key),
+        ]);
+    }
+
+    /// Runs `f` when the wedge is activated.
     pub fn connect_activate<F: Fn() + 'static>(&self, f: F) {
         self.imp().on_activate.replace(Some(Box::new(f)));
     }
 
-    /// Activates the wedge as if clicked.
+    /// Activates the wedge. A notch does nothing.
     pub fn activate_wedge(&self) {
-        if !self.is_sensitive() {
+        if !self.is_sensitive() || self.is_notch() {
             return;
         }
         if let Some(f) = self.imp().on_activate.borrow().as_ref() {

@@ -9,11 +9,11 @@
 # (a commit id is a hash of the whole source tree). Nothing is downloaded at
 # run time, and there is no network permission.
 #
-# Two sources are NOT pinned yet and say so with the word UNPINNED: the
-# poppler tarball here and LibreOffice in the Office extension. The hosts for
-# them could not be reached when this file was written, so no hash was made up.
-# `build-aux/pin-sources.sh` finds them and prints the hash to paste in. CI
-# refuses to build while any UNPINNED is left.
+# One source is NOT pinned yet and says so with the word UNPINNED:
+# LibreOffice in the optional Office extension. Its host could not be reached
+# when this was written, so no hash was made up. `build-aux/pin-sources.sh`
+# finds it and prints the hash to paste in. CI refuses to build a manifest
+# while it has an UNPINNED source.
 
 app-id: io.github.djshiye.Convertino
 runtime: org.gnome.Platform
@@ -258,7 +258,7 @@ modules:
       - -DENABLE_GPGME=OFF
       - -DENABLE_LIBCURL=OFF
       - -DENABLE_BOOST=OFF
-      - -DENABLE_LIBOPENJPEG=openjpeg2
+      - -DENABLE_LIBOPENJPEG=ON
       - -DBUILD_GTK_TESTS=OFF
       - -DBUILD_QT5_TESTS=OFF
       - -DBUILD_QT6_TESTS=OFF
@@ -266,11 +266,11 @@ modules:
       - -DBUILD_MANUAL_TESTS=OFF
     sources:
       - type: archive
-        # UNPINNED: poppler.freedesktop.org was not reachable when this was
-        # written, so neither the hash nor the existence of this version is
-        # confirmed. Run build-aux/pin-sources.sh, then paste the hash here.
-        url: https://poppler.freedesktop.org/poppler-25.10.0.tar.xz
-        sha256: UNPINNED-run-build-aux-pin-sources.sh
+        # Hash checked against Ubuntu's signed archive (devel InRelease ->
+        # Sources.xz -> poppler_26.11.0.orig.tar.xz, the unmodified upstream
+        # tarball Debian verifies with the release signature).
+        url: https://poppler.freedesktop.org/poppler-26.11.0.tar.xz
+        sha256: 41c32680160addf5a8dd7a830e4869c01e9f6bee1abb91e44fabd1ba9d7828fb
 
   - name: pandoc
     # The official static program from the Pandoc project (no Haskell build).

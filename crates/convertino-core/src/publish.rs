@@ -79,6 +79,9 @@ pub enum Strategy {
     Link,
     /// Create the final name with `O_EXCL` and copy into it.
     Create,
+    /// `renameat` over the first name (the user chose Replace); if the
+    /// filesystem can't rename, the next free name as with `Rename`.
+    Replace,
 }
 
 /// A result found in the job's output folder.
@@ -347,7 +350,12 @@ impl OutputDir {
         while n <= MAX_NUMBER {
             let name = names(n);
             let result = match strategy {
-                Strategy::Rename => {
+                // Atomically replaces the existing name, which is never
+                // followed if it is a link (rename acts on the entry itself).
+                Strategy::Replace if n == 0 => {
+                    rustix::fs::renameat(dir, partial, dir, &name).map(|()| cleanup.name = None)
+                }
+                Strategy::Rename | Strategy::Replace => {
                     rustix::fs::renameat_with(dir, partial, dir, &name, RenameFlags::NOREPLACE)
                         .map(|()| cleanup.name = None)
                 }
@@ -359,7 +367,12 @@ impl OutputDir {
             match (strategy, result) {
                 (_, Ok(())) => return Ok(name),
                 (_, Err(Errno::EXIST)) => n += 1,
-                (Strategy::Rename, Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)) => {
+                // Replace never puts a file over a folder: next free name.
+                (Strategy::Replace, Err(Errno::ISDIR | Errno::NOTEMPTY)) => n += 1,
+                (
+                    Strategy::Rename | Strategy::Replace,
+                    Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP),
+                ) => {
                     strategy = Strategy::Link;
                 }
                 (

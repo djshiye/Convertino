@@ -334,13 +334,66 @@ impl Hub {
             i.set_icon_name(icon);
             i.set_visible(icon.is_some());
         }
+        if let Some(i) = imp.icon.borrow().as_ref() {
+            i.set_pixel_size(32);
+            i.set_opacity(1.0);
+        }
         if let Some(l) = imp.title.borrow().as_ref() {
+            l.set_wrap(true);
             l.set_label(title);
             l.set_visible(!title.is_empty());
         }
         if let Some(l) = imp.subtitle.borrow().as_ref() {
             l.set_label(subtitle);
             l.set_visible(!subtitle.is_empty());
+        }
+        self.queue_resize();
+    }
+
+    /// Shows a file name as the title on one line, middle-ellipsised by
+    /// measured width so the last 12 characters (with the extension) stay
+    /// (spec 7.2). The fit is the hub's chord at the title line, less 16 px
+    /// on each side.
+    pub fn set_file_title(&self, name: &str) {
+        let imp = self.imp();
+        let Some(l) = imp.title.borrow().clone() else {
+            return;
+        };
+        let s = imp.scale.get().max(1.0);
+        // The title sits just below the centre; measure the chord there.
+        let r = HUB_R * s;
+        let y = 8.0 * s;
+        let max = (2.0 * (r * r - y * y).max(0.0).sqrt() - 32.0 * s).max(40.0);
+        let width = |t: &str| l.create_pango_layout(Some(t)).pixel_size().0 as f32;
+        let fitted = crate::model::fit_middle(name, max, width);
+        l.set_wrap(false);
+        l.set_label(&fitted);
+        l.set_visible(true);
+        self.queue_resize();
+    }
+
+    /// Shows a preview picture instead of the icon, cross-fading in 120 ms
+    /// (instant with Reduce Animation). `None` keeps or restores the icon.
+    pub fn set_preview(&self, texture: Option<&gtk::gdk::Texture>) {
+        let imp = self.imp();
+        let Some(i) = imp.icon.borrow().clone() else {
+            return;
+        };
+        match texture {
+            Some(t) => {
+                i.set_paintable(Some(t));
+                i.set_pixel_size(56);
+                i.set_visible(true);
+                i.set_opacity(0.0);
+                let target = adw::PropertyAnimationTarget::new(&i, "opacity");
+                let anim = adw::TimedAnimation::new(&i, 0.0, 1.0, 120, target);
+                anim.set_easing(adw::Easing::EaseOutCubic);
+                adw::prelude::AnimationExt::play(&anim);
+            }
+            None => {
+                i.set_pixel_size(32);
+                i.set_opacity(1.0);
+            }
         }
         self.queue_resize();
     }

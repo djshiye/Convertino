@@ -267,6 +267,7 @@ fn every_offered_conversion_produces_a_valid_file() {
                         input: input.clone(),
                         to,
                         folder: Some(folder),
+                        replace: false,
                     };
                     let mut last = 0.0f32;
                     let res = eng.convert(&req, &mut |p| last = p, &CancelToken::new());

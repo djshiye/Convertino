@@ -1,0 +1,390 @@
+//! The ring window and its behaviour: states, keyboard, drag and drop,
+//! paste, the file chooser, conversions and results.
+
+mod convert;
+mod input;
+mod pointer;
+mod render;
+mod results;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use convertino_core::{
+    CancelToken, ConvertError, Engine, Family, Format, Outcome, Request, Target,
+};
+use gtk::{gdk, gio, glib};
+
+use crate::hub::HubMode;
+use crate::model::{self, FAMILIES, Loaded, Phase};
+use crate::prefs;
+use crate::settings::{self, OutputPlace, Settings};
+use crate::slots::{self, Arrow, Shown};
+use crate::stage::Stage;
+use crate::wedge::Sector;
+
+/// Messages from the conversion thread.
+enum Msg {
+    Progress {
+        index: usize,
+        fraction: f32,
+    },
+    Finished {
+        index: usize,
+        result: Result<Outcome, ConvertError>,
+    },
+    AllDone,
+}
+
+/// What a hovered drag holds (spec 4, state 02).
+#[derive(Debug, Clone, Default)]
+enum Hover {
+    /// Not read yet, or can't be read during hover (spike S1).
+    #[default]
+    Unknown,
+    /// A file Convertino can't convert.
+    Unsupported,
+    /// The file's target wedges.
+    Targets { from: Format, shown: Vec<Shown> },
+}
+
+#[derive(Default)]
+struct State {
+    /// The slots shown for the loaded files, notches included; wedge `i`
+    /// shows `shown[i]`.
+    shown: Vec<Shown>,
+    /// The hovered drag's contents.
+    hover: Hover,
+    /// The wedge the pointer has selected (with magnetism).
+    lit: Option<usize>,
+    /// The arrow of the current run of presses (spec 6.1).
+    arrow_run: Option<Arrow>,
+    /// The last input was a touchscreen: show every second line.
+    touch: bool,
+    /// Convert to this as soon as the dropped file is loaded (E1 release
+    /// on a format).
+    pending: Option<Format>,
+    /// A pointer press inside the ring, for press-flick-release.
+    press: Option<(f64, f64)>,
+    phase: Option<Phase>,
+    before_drag: Option<Phase>,
+    files: Vec<Loaded>,
+    targets: Vec<Target>,
+    cancel: Option<CancelToken>,
+    started: Option<Instant>,
+    outputs: Vec<Outcome>,
+    failures: Vec<(String, ConvertError)>,
+    folder: Option<PathBuf>,
+    last_announced: Option<(u32, Instant)>,
+    error_details: String,
+    /// "Copy a file in Files first" is showing on the hub.
+    paste_note: bool,
+    /// The loaded file's thumbnail (spec 5.6), once the worker made it.
+    preview: Option<gdk::Texture>,
+    /// Stops the thumbnail job when the file changes or the ring closes.
+    preview_cancel: Option<CancelToken>,
+    /// Bumped on every new hover, so a slow sniff of an old drag is ignored.
+    hover_serial: u64,
+}
+
+struct Inner {
+    app: adw::Application,
+    window: gtk::Window,
+    stage: Stage,
+    toasts: adw::ToastOverlay,
+    engine: Engine,
+    state: RefCell<State>,
+    settings: RefCell<Settings>,
+}
+
+/// The ring window. Cheap to clone.
+#[derive(Clone)]
+pub struct Ring(Rc<Inner>);
+
+impl Ring {
+    /// Builds the (hidden) ring window for `app`.
+    pub fn new(app: &adw::Application, engine: Engine) -> Self {
+        let window = gtk::Window::builder()
+            .application(app)
+            .title("Convertino")
+            .decorated(false)
+            .hide_on_close(true)
+            .build();
+        window.add_css_class("convertino");
+        window.update_property(&[
+            gtk::accessible::Property::Label("Convertino"),
+            gtk::accessible::Property::Description("Choose or drop a file to convert it"),
+        ]);
+        let stage = Stage::default();
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&stage));
+        window.set_child(Some(&toasts));
+
+        let ring = Ring(Rc::new(Inner {
+            app: app.clone(),
+            window,
+            stage,
+            toasts,
+            engine,
+            state: RefCell::new(State::default()),
+            settings: RefCell::new(Settings::load()),
+        }));
+        // Learn what each installed converter can really do, off the UI
+        // thread; clones of the engine share the result.
+        let probe = ring.0.engine.clone();
+        std::thread::spawn(move || {
+            probe.probe_capabilities();
+        });
+        ring.wire();
+        ring.update_scale();
+        ring.set_phase(Phase::Idle);
+        ring
+    }
+
+    /// The ring's window.
+    #[cfg(feature = "screenshots")]
+    pub fn window(&self) -> gtk::Window {
+        self.0.window.clone()
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub fn debug_hover_wedge(&self, i: usize) {
+        self.light(Some(i));
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub fn debug_paste_note(&self) {
+        self.paste_note();
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub fn debug_focus_wedge(&self, i: usize) {
+        self.light(None);
+        if let Some(w) = self.0.stage.wedges().get(i) {
+            self.0.window.add_css_class("keys");
+            self.0.window.set_focus_visible(true);
+            w.grab_focus();
+        }
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub fn debug_converting(&self, p: f32) {
+        let target = self.0.state.borrow().targets.first().map(|t| t.format);
+        if let Some(target) = target {
+            self.0.state.borrow_mut().started = Instant::now().checked_sub(Duration::from_secs(10));
+            self.set_phase(Phase::Converting {
+                target,
+                progress: Some(p),
+                current: 1,
+            });
+            self.focus_default();
+        }
+    }
+
+    /// Runs a real conversion of the loaded file to its first target, into
+    /// `folder`, so the success state shows a real name and size.
+    #[cfg(feature = "screenshots")]
+    pub fn debug_convert(&self, folder: PathBuf) {
+        let target = self.0.state.borrow().targets.first().map(|t| t.format);
+        if let Some(t) = target {
+            self.start(t, Some(folder), false);
+        }
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub fn debug_is_busy(&self) -> bool {
+        self.phase_is(|p| matches!(p, Phase::Converting { .. }))
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub fn debug_error(&self) {
+        let e = ConvertError::Damaged(Format::Heic);
+        self.show_error(e.title(), e.body("holiday.heic"), e.details());
+    }
+
+    /// A hovered drag of the loaded file, pointer on wedge `lit`.
+    #[cfg(feature = "screenshots")]
+    pub fn debug_drag_over(&self, lit: Option<usize>) {
+        let hover = {
+            let s = self.0.state.borrow();
+            s.files.first().map_or(Hover::Unknown, |f| Hover::Targets {
+                from: f.format,
+                shown: s.shown.clone(),
+            })
+        };
+        self.0.state.borrow_mut().hover = hover;
+        self.set_phase(Phase::DragOver);
+        self.light(lit);
+    }
+
+    fn weak(&self) -> std::rc::Weak<Inner> {
+        Rc::downgrade(&self.0)
+    }
+
+    fn with<F: Fn(Ring) + 'static>(&self, f: F) -> impl Fn() + 'static {
+        let weak = self.weak();
+        move || {
+            if let Some(inner) = weak.upgrade() {
+                f(Ring(inner));
+            }
+        }
+    }
+
+    /// Ring size follows the text scaling factor (Large Text = 1.25).
+    fn update_scale(&self) {
+        let dpi = gtk::Settings::default().map_or(96 * 1024, |s| s.gtk_xft_dpi());
+        let scale = if dpi > 0 {
+            dpi as f32 / (96.0 * 1024.0)
+        } else {
+            1.0
+        };
+        self.0.stage.set_scale(scale.clamp(1.0, 2.0));
+    }
+
+    // ----- showing and hiding -------------------------------------------
+
+    /// Opens the ring. With files (Open With, command line) they are loaded
+    /// and the ring is centred; otherwise it opens at the pointer.
+    pub fn show(&self, files: Vec<PathBuf>) {
+        let i = &self.0;
+        // Preferences may have changed in another instance (GSettings).
+        i.settings.replace(Settings::load());
+        i.stage.set_pointer(None);
+        // Key numbers stay hidden until the keyboard is used (spec 4, 04).
+        i.window.remove_css_class("keys");
+        if !files.is_empty() {
+            self.load(files);
+        } else if !self
+            .phase_is(|p| matches!(p, Phase::Converting { .. } | Phase::Success | Phase::Error))
+        {
+            self.reset();
+        }
+        if !i.window.is_visible() {
+            i.window.set_opacity(0.0);
+        }
+        i.window.maximize();
+        i.window.present();
+        self.fade(1.0, 120, false);
+        let st = self.phase();
+        if st == Phase::Idle {
+            self.announce(
+                "Convertino. Press Control V to paste a copied file, or Control O to choose one.",
+                false,
+            );
+        }
+        self.focus_default();
+    }
+
+    /// Opens the ring using the XDG activation token from the trigger (the
+    /// portal's `Activated` signal or the launcher), so GNOME maps it focused
+    /// and on top (design spec 3).
+    pub fn show_with_token(&self, files: Vec<PathBuf>, token: Option<&str>) {
+        if let Some(t) = token.filter(|t| !t.is_empty()) {
+            self.0.window.set_startup_id(t);
+        }
+        self.show(files);
+    }
+
+    /// Like `toggle`, with an activation token.
+    pub fn toggle_with_token(&self, token: Option<&str>) {
+        if self.0.window.is_visible() {
+            self.hide();
+        } else {
+            self.show_with_token(vec![], token);
+        }
+    }
+
+    /// Closes the ring if open, opens it otherwise.
+    pub fn toggle(&self) {
+        if self.0.window.is_visible() {
+            self.hide()
+        } else {
+            self.show(vec![])
+        }
+    }
+
+    /// Hides the ring. A running conversion continues and ends with a
+    /// notification.
+    pub fn hide(&self) {
+        if self.phase_is(|p| matches!(p, Phase::Success | Phase::Error)) {
+            self.reset();
+        }
+        self.fade(0.0, 100, true);
+    }
+
+    fn fade(&self, to: f64, ms: u32, then_hide: bool) {
+        let w = &self.0.window;
+        let target = adw::PropertyAnimationTarget::new(w, "opacity");
+        let anim = adw::TimedAnimation::new(w, w.opacity(), to, ms, target);
+        anim.set_easing(adw::Easing::EaseOutCubic);
+        if then_hide {
+            let w = w.clone();
+            anim.connect_done(move |_| {
+                w.set_visible(false);
+                w.set_opacity(1.0);
+            });
+        }
+        anim.play();
+    }
+
+    fn reset(&self) {
+        {
+            let mut s = self.0.state.borrow_mut();
+            s.files.clear();
+            s.targets.clear();
+            s.outputs.clear();
+            s.failures.clear();
+            s.shown.clear();
+            s.lit = None;
+            s.pending = None;
+            s.preview = None;
+            if let Some(t) = s.preview_cancel.take() {
+                t.cancel();
+            }
+        }
+        self.set_phase(Phase::Idle);
+    }
+
+    // ----- state ---------------------------------------------------------
+
+    fn phase(&self) -> Phase {
+        self.0.state.borrow().phase.clone().unwrap_or(Phase::Idle)
+    }
+
+    fn phase_is(&self, f: impl Fn(&Phase) -> bool) -> bool {
+        f(&self.phase())
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        self.0.state.borrow_mut().phase = Some(phase);
+        self.render();
+    }
+
+    fn announce(&self, msg: &str, assertive: bool) {
+        let p = if assertive {
+            gtk::AccessibleAnnouncementPriority::High
+        } else {
+            gtk::AccessibleAnnouncementPriority::Medium
+        };
+        self.0.window.announce(msg, p);
+    }
+}
+
+fn clear(b: &gtk::Box) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+fn family_icon(f: Family) -> &'static str {
+    match f {
+        Family::Image => "image-x-generic-symbolic",
+        Family::Audio => "audio-x-generic-symbolic",
+        Family::Video => "video-x-generic-symbolic",
+        Family::Document => "x-office-document-symbolic",
+        Family::Table => "x-office-spreadsheet-symbolic",
+    }
+}

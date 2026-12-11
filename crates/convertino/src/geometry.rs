@@ -18,20 +18,6 @@ pub const GAP: f32 = 4.0;
 /// Space kept between the ring's parts and the screen edge.
 pub const EDGE: f32 = 12.0;
 
-/// The angles a wedge spans: `(start, end)`, wedge 0 centred at 12 o'clock.
-pub fn sector(index: usize, count: usize) -> (f32, f32) {
-    let n = count.max(1) as f32;
-    let step = TAU / n;
-    let mid = index as f32 * step;
-    (mid - step / 2.0, mid + step / 2.0)
-}
-
-/// The middle angle of a wedge.
-pub fn mid_angle(index: usize, count: usize) -> f32 {
-    let (a, b) = sector(index, count);
-    (a + b) / 2.0
-}
-
 /// A point at `angle` and `radius` from the centre, in screen coordinates
 /// (y grows downwards).
 pub fn polar(angle: f32, radius: f32) -> (f32, f32) {
@@ -50,27 +36,27 @@ pub fn edge_inset(radius: f32, gap: f32) -> f32 {
     ((gap / 2.0) / radius).clamp(-1.0, 1.0).asin()
 }
 
-/// Whether the point `(dx, dy)` (relative to the centre, unscaled) lies on
-/// wedge `index` of `count`, between the band's radii and outside the gaps.
-pub fn wedge_contains(dx: f32, dy: f32, index: usize, count: usize) -> bool {
-    let r = (dx * dx + dy * dy).sqrt();
-    if !(INNER_R..=OUTER_R).contains(&r) {
-        return false;
-    }
-    if count <= 1 {
-        return true;
-    }
-    let (start, end) = sector(index, count);
-    let inset = edge_inset(r, GAP);
-    let mut a = angle_of(dx, dy);
-    // Bring the angle into the wedge's range (the first wedge spans 12 o'clock).
-    while a < start {
-        a += TAU;
-    }
-    while a > start + TAU {
-        a -= TAU;
-    }
-    a >= start + inset && a <= end - inset
+/// How far past the rim a release (a drop, or press-flick-release) still
+/// selects a wedge (design spec 6.5). Clicks get no margin.
+pub const RELEASE_MARGIN: f32 = 64.0;
+
+/// Compass angle in degrees (0 at 12 o'clock, clockwise) and radius of a
+/// point relative to the centre.
+pub fn compass(dx: f32, dy: f32) -> (f32, f32) {
+    (angle_of(dx, dy).to_degrees(), (dx * dx + dy * dy).sqrt())
+}
+
+/// Whether radius `r` (unscaled) selects a wedge: outside the hub and
+/// inside the rim, or up to `RELEASE_MARGIN` past it for a release. The
+/// 4 px drawn gaps are split between neighbours, so there are no dead
+/// pixels (spec 6.5).
+pub fn in_band(r: f32, release: bool) -> bool {
+    let outer = if release {
+        RING_R + RELEASE_MARGIN
+    } else {
+        RING_R
+    };
+    r > HUB_R && r <= outer
 }
 
 /// Keeps the ring fully on screen,
@@ -97,33 +83,25 @@ mod tests {
 
     #[test]
     fn first_wedge_is_at_twelve_and_clockwise() {
-        assert!((mid_angle(0, 8)).abs() < 1e-6);
-        let (x, y) = polar(mid_angle(2, 8), 100.0);
+        let (x, y) = polar(90f32.to_radians(), 100.0);
         assert!(
             (x - 100.0).abs() < 1e-3 && y.abs() < 1e-3,
-            "wedge 3 of 8 is at 3 o'clock"
+            "90 degrees is at 3 o'clock"
         );
     }
 
+    /// Spec 14 item 20: radius rules for clicks and releases.
     #[test]
-    fn hit_testing_follows_the_shape() {
-        // Straight up, mid band: wedge 0.
-        assert!(wedge_contains(0.0, -130.0, 0, 8));
-        assert!(!wedge_contains(0.0, -130.0, 1, 8));
-        // Right: wedge 2 of 8.
-        assert!(wedge_contains(130.0, 0.0, 2, 8));
-        // Hub and outside the band.
-        assert!(!wedge_contains(0.0, -40.0, 0, 8));
-        assert!(!wedge_contains(0.0, -190.0, 0, 8));
-        // On an edge between wedges: in the gap.
-        let (x, y) = polar(sector(0, 8).1, 130.0);
-        assert!(!wedge_contains(x, y, 0, 8) && !wedge_contains(x, y, 1, 8));
-        // Every band point outside the gaps belongs to exactly one wedge.
-        for deg in (0..360).step_by(7) {
-            let (x, y) = polar((deg as f32 + 3.0).to_radians(), 120.0);
-            let hits = (0..5).filter(|i| wedge_contains(x, y, *i, 5)).count();
-            assert!(hits <= 1);
-        }
+    fn band_rules() {
+        let (a, r) = compass(0.0, -130.0);
+        assert!(a.abs() < 1e-3 && (r - 130.0).abs() < 1e-3);
+        let (a, _) = compass(130.0, 0.0);
+        assert!((a - 90.0).abs() < 1e-3);
+        assert!(!in_band(40.0, false), "the hub selects nothing");
+        assert!(in_band(195.0, false), "the rim belongs to the wedge");
+        assert!(!in_band(250.0, false), "a click at 250 dismisses");
+        assert!(in_band(250.0, true), "a release at 250 selects");
+        assert!(!in_band(270.0, true));
     }
 
     #[test]

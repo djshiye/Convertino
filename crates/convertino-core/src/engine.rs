@@ -50,6 +50,10 @@ pub struct Request {
     pub to: Format,
     /// Folder for the result. `None` means next to the input.
     pub folder: Option<PathBuf>,
+    /// Replace a file that already has the result's name, after the user
+    /// said so ("Replace holiday.jpg?", spec 7.2). Otherwise the result gets
+    /// the next free name. Folders are never replaced.
+    pub replace: bool,
 }
 
 /// A finished conversion.
@@ -397,7 +401,15 @@ impl Engine {
                 cancel,
             )
             .map_err(|e| e.into_error(from, to))?;
-        let (name, is_folder) = Self::publish(&job, &out, &stem, from, to, on_progress, cancel)?;
+        let (name, is_folder) = Self::publish(
+            &job,
+            &out,
+            &stem,
+            (from, to),
+            req.replace,
+            on_progress,
+            cancel,
+        )?;
         on_progress(1.0);
         Ok(Outcome {
             output: folder.join(name),
@@ -411,8 +423,8 @@ impl Engine {
         job: &JobDir,
         out: &OutputDir,
         stem: &str,
-        from: Format,
-        to: Format,
+        (from, to): (Format, Format),
+        replace: bool,
         on_progress: &mut dyn FnMut(f32),
         cancel: &CancelToken,
     ) -> Result<(String, bool), ConvertError> {
@@ -433,7 +445,11 @@ impl Engine {
                     &mut f,
                     &names,
                     &mut Copier::new(total, &mut report),
-                    Strategy::Rename,
+                    if replace {
+                        Strategy::Replace
+                    } else {
+                        Strategy::Rename
+                    },
                 )
                 .map(|n| (n, false))
             }

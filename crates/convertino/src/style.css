@@ -74,3 +74,10 @@ hub.note .hub-subtitle { color: @window_fg_color; font-weight: 700; }
 .ring-bottom label.secondary {
   color: mix(@window_fg_color, @popover_bg_color, 0.30);
 }
+
+/* A slot with no target for this input (spec 5.1). */
+wedge.notch { opacity: 0.32; }
+
+/* High contrast (spec 5.4). */
+window.hc .swatch-border { color: @borders; }
+window.hc wedge.faded { opacity: 0.6; }

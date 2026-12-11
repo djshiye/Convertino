@@ -128,14 +128,11 @@ impl Settings {
         }
     }
 
-    // Called by the ring once it remembers targets.
-    #[allow(dead_code)]
     /// The target format last chosen for files of format `from`.
     pub fn last_target(&self, from: &str) -> Option<String> {
         self.last_targets.get(from).cloned()
     }
 
-    #[allow(dead_code)]
     /// Remembers that `from` was converted to `to`, and saves. Ids that are
     /// not plain format ids are ignored, so no file name can end up here.
     pub fn set_last_target(&mut self, from: &str, to: &str) {

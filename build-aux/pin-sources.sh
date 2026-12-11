@@ -3,15 +3,21 @@
 # each one, and prints the sha256 to paste in. Run it on a computer that can
 # reach the hosts. Exit status 1 means something is still unpinned.
 #
-#   build-aux/pin-sources.sh          list unpinned sources and their hashes
-#   build-aux/pin-sources.sh --check  only list them (no downloads), for CI
+#   build-aux/pin-sources.sh [manifest...]          list unpinned sources and hashes
+#   build-aux/pin-sources.sh --check [manifest...]  only list them, for CI
+#
+# With no manifest named, every manifest in build-aux is checked.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 check_only=0
-[ "${1:-}" = "--check" ] && check_only=1
+if [ "${1:-}" = "--check" ]; then
+    check_only=1
+    shift
+fi
+[ "$#" -eq 0 ] && set -- "$here"/*.yaml
 
-for manifest in "$here"/*.yaml; do
+for manifest in "$@"; do
     # An UNPINNED sha256 line, and the url line just above it.
     awk -v f="$(basename "$manifest")" '
         /url:/ { url = $2 }
@@ -34,6 +40,6 @@ for manifest in "$here"/*.yaml; do
 done
 
 # Exit 1 while anything is still unpinned.
-if grep -q 'sha256: UNPINNED' "$here"/*.yaml; then
+if grep -q 'sha256: UNPINNED' "$@"; then
     exit 1
 fi

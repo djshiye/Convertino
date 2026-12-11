@@ -20,6 +20,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_DENY_VERSION: "0.22.3"
   CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+  CARGO_LLVM_COV_VERSION: "0.9.4"
+  CARGO_LLVM_COV_SHA256: "bbb821cd0a04d712d80a667724b86139373fdf534e51cdbf158ece6d90613267"
 
 jobs:
   check:
@@ -37,9 +39,9 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             $(DEPS_HEADLESS=1 build-aux/deps.sh ubuntu)
-          # Ubuntu 24.04 runners block unprivileged user namespaces, which
-          # Bubblewrap needs. This changes the CI runner only, not the app.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # No sysctl here: stock Ubuntu 24.04 blocks unprivileged user
+          # namespaces, so Bubblewrap is refused and the app falls back to
+          # Landlock + seccomp, as it would on a user's desktop.
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -49,8 +51,15 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked --features convertino/screenshots -- -D warnings
 
-      - name: Test
-        run: cargo test --workspace --locked
+      - name: Test, with line coverage (checksum-verified cargo-llvm-cov)
+        run: |
+          rustup component add llvm-tools-preview
+          name="cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL -o cov.tgz "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/${name}"
+          echo "${CARGO_LLVM_COV_SHA256}  cov.tgz" | sha256sum -c -
+          tar xzf cov.tgz -C "$HOME/.cargo/bin" cargo-llvm-cov
+          cargo llvm-cov --workspace --locked --summary-only \
+            --ignore-filename-regex 'crates/convertino/' --fail-under-lines 80
 
       - name: Desktop file and metainfo
         run: |

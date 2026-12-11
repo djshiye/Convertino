@@ -9,7 +9,7 @@ use gtk::{gdk, glib, graphene, gsk};
 
 use crate::geometry::{self, HUB_R, INNER_R, OUTER_R, RING_R};
 use crate::hub::{Hub, HubColors};
-use crate::wedge::{Palette, Wedge};
+use crate::wedge::{Palette, Sector, Wedge};
 use convertino_core::plan::MAX_TARGETS;
 
 /// Theme colours read from CSS, so dark mode, accent colours and high
@@ -31,6 +31,9 @@ mod imp {
         pub scale: Cell<f32>,
         pub pointer: Cell<Option<(f32, f32)>>,
         pub count: Cell<usize>,
+        pub sectors: RefCell<Vec<Sector>>,
+        pub high_contrast: Cell<bool>,
+        pub fan_anim: RefCell<Option<adw::TimedAnimation>>,
         pub wedges: RefCell<Vec<Wedge>>,
         pub hub: RefCell<Option<Hub>>,
         pub top: RefCell<Option<gtk::Box>>,
@@ -193,6 +196,23 @@ mod imp {
                 obj.snapshot_child(&c, snapshot);
                 child = c.next_sibling();
             }
+            // High contrast: the gaps become 2 px foreground lines (spec 5.4).
+            if self.high_contrast.get() {
+                let fg = self
+                    .swatches
+                    .borrow()
+                    .as_ref()
+                    .map_or(gdk::RGBA::BLACK, |sw| sw.fg.color());
+                let lines = gsk::PathBuilder::new();
+                for sec in self.sectors.borrow().iter() {
+                    let a = sec.start.to_radians();
+                    let (x0, y0) = geometry::polar(a, INNER_R * s);
+                    let (x1, y1) = geometry::polar(a, OUTER_R * s);
+                    lines.move_to(cx + x0, cy + y0);
+                    lines.line_to(cx + x1, cy + y1);
+                }
+                snapshot.append_stroke(&lines.to_path(), &gsk::Stroke::new(2.0 * s), &fg);
+            }
         }
     }
 }
@@ -218,9 +238,8 @@ impl Stage {
         if let Some(h) = imp.hub.borrow().as_ref() {
             h.set_scale(s);
         }
-        let count = imp.count.get();
-        for (i, w) in imp.wedges.borrow().iter().enumerate() {
-            w.set_slot(i, count, s);
+        for w in imp.wedges.borrow().iter() {
+            w.set_scale(s);
         }
         self.queue_resize();
     }
@@ -236,17 +255,55 @@ impl Stage {
         self.imp().pointer.get().is_some()
     }
 
-    /// Shows the first `n` wedges (at most eight) and hides the rest.
-    pub fn set_wedge_count(&self, n: usize) {
+    /// Shows one wedge per sector (at most eight) and hides the rest.
+    pub fn set_sectors(&self, sectors: &[Sector]) {
         let imp = self.imp();
-        let n = n.min(MAX_TARGETS);
+        let n = sectors.len().min(MAX_TARGETS);
         imp.count.set(n);
+        imp.sectors
+            .replace(sectors.iter().take(n).copied().collect());
         let s = imp.scale.get();
         for (i, w) in imp.wedges.borrow().iter().enumerate() {
-            w.set_slot(i, n, s);
-            w.set_visible(i < n);
+            match sectors.get(i) {
+                Some(sec) if i < n => {
+                    w.set_sector(*sec, s);
+                    w.set_visible(true);
+                }
+                _ => {
+                    w.set_visible(false);
+                    w.set_notch(false);
+                }
+            }
         }
         self.queue_allocate();
+    }
+
+    /// Fans the visible wedges out from the hub: 120 ms each, 4 ms apart
+    /// clockwise (spec 5.7). Wedges take input from the first frame. With
+    /// Reduce Animation on, they appear at once.
+    pub fn fan_out(&self) {
+        let wedges: Vec<Wedge> = self.wedges().into_iter().take(self.wedge_count()).collect();
+        let animate = self.settings().is_gtk_enable_animations();
+        if !animate {
+            for w in &wedges {
+                w.set_reveal(1.0);
+            }
+            return;
+        }
+        let n = wedges.len();
+        let total = 120.0 + 4.0 * n.saturating_sub(1) as f64;
+        let target = adw::CallbackAnimationTarget::new(move |t| {
+            for (i, w) in wedges.iter().enumerate() {
+                let p = ((t - 4.0 * i as f64) / 120.0).clamp(0.0, 1.0);
+                // ease-out-cubic
+                let e = 1.0 - (1.0 - p).powi(3);
+                w.set_reveal(e as f32);
+            }
+        });
+        let anim = adw::TimedAnimation::new(self, 0.0, total, total as u32, target);
+        anim.set_easing(adw::Easing::Linear);
+        adw::prelude::AnimationExt::play(&anim);
+        self.imp().fan_anim.replace(Some(anim));
     }
 
     /// All wedge widgets, visible or not.
@@ -296,6 +353,16 @@ impl Stage {
         self.imp().shake_anim.replace(Some(anim));
     }
 
+    /// Compass angle (degrees) and unscaled radius of `(x, y)` relative to
+    /// the ring's centre.
+    pub fn compass_at(&self, x: f64, y: f64) -> (f32, f32) {
+        let imp = self.imp();
+        let (cx, cy) = imp.center.get();
+        let s = imp.scale.get().max(0.01);
+        let (a, r) = crate::geometry::compass(x as f32 - cx, y as f32 - cy);
+        (a, r / s)
+    }
+
     /// Whether `(x, y)` is on the ring or one of its parts, as opposed to
     /// the transparent area around it.
     pub fn on_ring(&self, x: f64, y: f64) -> bool {
@@ -326,8 +393,20 @@ impl Stage {
             return;
         };
         let (surface, accent, success, error, fg) = sw;
+        let border = imp
+            .swatches
+            .borrow()
+            .as_ref()
+            .map_or(fg, |sw| sw.border.color());
+        let high_contrast = adw::StyleManager::default().is_high_contrast();
+        imp.high_contrast.set(high_contrast);
         for w in imp.wedges.borrow().iter() {
-            w.set_palette(Palette { fg, surface });
+            w.set_palette(Palette {
+                fg,
+                surface,
+                border,
+                high_contrast,
+            });
         }
         if let Some(h) = imp.hub.borrow().as_ref() {
             h.set_colors(HubColors {

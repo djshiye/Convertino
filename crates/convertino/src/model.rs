@@ -112,44 +112,6 @@ pub const FAMILIES: &[FamilyEntry] = &[
     },
 ];
 
-/// The second line on a target wedge (design spec section 9).
-pub fn hint(from: Format, to: Format) -> &'static str {
-    use Format::*;
-    match (from.family(), from, to) {
-        (_, Pdf, Docx) => "Text, not layout",
-        (_, Pdf, Png | Jpeg) => "One per page",
-        (Family::Video, _, Gif) => "Short clip",
-        (Family::Video, _, Mp3 | M4a) => "Audio only",
-        (Family::Video, _, Mp4) => "Plays anywhere",
-        (Family::Video, _, Webm) => "For the web",
-        (Family::Video, _, Mkv) => "Keeps all tracks",
-        (Family::Video, _, Mov) => "Apple apps",
-        (Family::Audio, _, Mp3) => "Plays anywhere",
-        (Family::Audio, _, M4a) => "Apple devices",
-        (Family::Audio, _, Opus) => "Small, modern",
-        (Family::Audio, _, Flac) => "Lossless",
-        (Family::Audio, _, Wav) => "Uncompressed",
-        (Family::Image, _, Jpeg) => "Photos, small",
-        (Family::Image, _, Png) => "Lossless",
-        (Family::Image, _, Webp) => "For the web",
-        (Family::Image, _, Avif) => "Smallest",
-        (Family::Image, _, Gif) => "Animation",
-        (Family::Image, _, Tiff) => "Print",
-        (Family::Image, _, Bmp) => "Legacy apps",
-        (Family::Image, _, Pdf) => "Document",
-        (Family::Table, _, Xlsx) => "Excel",
-        (Family::Table, _, Ods) => "LibreOffice",
-        (Family::Table, _, Csv) => "Plain data",
-        (Family::Table, _, Pdf) => "Print",
-        (_, _, Pdf) => "Share, print",
-        (_, _, Markdown) => "Plain text",
-        (_, _, Odt) => "LibreOffice",
-        (_, _, Docx) => "Microsoft Word",
-        (_, _, Html) => "Web page",
-        _ => "",
-    }
-}
-
 /// One loaded file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
@@ -217,6 +179,34 @@ pub fn middle_ellipsis(name: &str, max: usize) -> String {
     format!("{}…{end}", start.trim_end())
 }
 
+/// Middle-ellipsises `name` to fit `max` pixels as measured by `width`,
+/// always keeping the last 12 characters (spec 7.2). A name that fits is
+/// returned whole.
+pub fn fit_middle(name: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(name) <= max {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let tail_len = 12.min(chars.len());
+    let tail: String = chars.iter().skip(chars.len() - tail_len).collect();
+    let head_max = chars.len() - tail_len;
+    let make = |h: usize| {
+        let head: String = chars.iter().take(h).collect();
+        format!("{}…{tail}", head.trim_end())
+    };
+    // The longest head that still fits.
+    let (mut lo, mut hi) = (0, head_max);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&make(mid)) <= max {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    make(lo)
+}
+
 /// The file's name for display, never its folder.
 pub fn file_name(path: &Path) -> String {
     path.file_name()
@@ -276,24 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn every_offered_target_has_a_hint() {
-        let tools = ToolSet::with(Tool::ALL);
-        for from in Format::ALL {
-            for t in convertino_core::plan::targets(*from, &tools) {
-                assert!(
-                    !hint(*from, t.format).is_empty(),
-                    "{from:?} -> {:?}",
-                    t.format
-                );
-            }
-        }
-        assert_eq!(hint(Format::Heic, Format::Jpeg), "Photos, small");
-        assert_eq!(hint(Format::Pdf, Format::Docx), "Text, not layout");
-        assert_eq!(hint(Format::Mkv, Format::Gif), "Short clip");
-        assert_eq!(hint(Format::Png, Format::Gif), "Animation");
-    }
-
-    #[test]
     fn families_cover_every_source_format() {
         for f in Format::ALL {
             assert!(FAMILIES.iter().any(|fam| fam.formats.contains(f)), "{f:?}");
@@ -345,6 +317,20 @@ mod tests {
         let accented = middle_ellipsis("ééééééééééééééééééééé.png", 14);
         assert_eq!(accented.chars().count(), 14, "{accented}");
         assert!(accented.ends_with("ééééééé.png"), "{accented}");
+    }
+
+    #[test]
+    fn fit_by_width_keeps_the_end() {
+        let w = |t: &str| t.chars().count() as f32 * 8.0;
+        assert_eq!(
+            fit_middle("holiday photo.jpg", 140.0, w),
+            "holiday photo.jpg"
+        );
+        let long = "2026 Annual Budget Review Final Draft v3.jpg";
+        let fit = fit_middle(long, 200.0, w);
+        assert!(w(&fit) <= 200.0, "{fit}");
+        assert!(fit.ends_with("Draft v3.jpg"), "{fit}");
+        assert!(fit.starts_with("2026 Annual"), "{fit}");
     }
 
     #[test]

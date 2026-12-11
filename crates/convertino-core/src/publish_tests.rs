@@ -339,3 +339,37 @@ fn copying_falls_back_to_read_write() {
     o.read_to_string(&mut back).unwrap();
     assert_eq!(back, "through a pipe");
 }
+
+/// Spec 7.2: "Replace" swaps the file in place, leaves no partial file, and
+/// never follows a link at the name or puts a file over a folder.
+#[test]
+fn replace_overwrites_only_the_entry() {
+    let srcdir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join("out.png"), b"old").unwrap();
+    let mut src = src_file(srcdir.path(), b"new");
+    let name = publish(out.path(), &mut src, Strategy::Replace).unwrap();
+    assert_eq!(name, "out.png");
+    assert_eq!(std::fs::read(out.path().join("out.png")).unwrap(), b"new");
+    assert_eq!(listing(out.path()), vec!["out.png"]);
+
+    // A link at the name is replaced itself; its target is untouched.
+    let target = elsewhere.path().join("precious");
+    std::fs::write(&target, b"precious").unwrap();
+    std::fs::remove_file(out.path().join("out.png")).unwrap();
+    std::os::unix::fs::symlink(&target, out.path().join("out.png")).unwrap();
+    let mut src = src_file(srcdir.path(), b"newer");
+    publish(out.path(), &mut src, Strategy::Replace).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"precious");
+    let meta = std::fs::symlink_metadata(out.path().join("out.png")).unwrap();
+    assert!(meta.is_file());
+
+    // A folder at the name is kept; the file gets the next free name.
+    std::fs::remove_file(out.path().join("out.png")).unwrap();
+    std::fs::create_dir(out.path().join("out.png")).unwrap();
+    let mut src = src_file(srcdir.path(), b"x");
+    let name = publish(out.path(), &mut src, Strategy::Replace).unwrap();
+    assert_eq!(name, "out (1).png");
+    assert!(out.path().join("out.png").is_dir());
+}

@@ -195,6 +195,7 @@ fn every_backend_converts_a_hostile_file_name() {
                     input: input.clone(),
                     to: convertino_core::Format::Jpeg,
                     folder: Some(out.path().to_owned()),
+                    replace: false,
                 },
                 &mut |_| {},
                 &convertino_core::CancelToken::new(),

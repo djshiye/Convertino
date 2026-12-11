@@ -12,6 +12,7 @@ mod screenshots;
 mod screenshots_prefs;
 mod settings;
 mod shortcut;
+mod slots;
 mod stage;
 mod wedge;
 

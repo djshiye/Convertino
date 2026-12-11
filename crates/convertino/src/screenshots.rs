@@ -49,8 +49,13 @@ pub fn run(ring: Ring, app: adw::Application) {
         ring.debug_paste_note();
         pause(600).await;
         capture(&ring.window(), &dir, "01b-paste-note");
-        if let Some(s) = sample {
+        if let Some(s) = sample.clone() {
             ring.load(vec![s]);
+            pause(800).await;
+            ring.debug_drag_over(Some(1));
+            pause(400).await;
+            capture(&ring.window(), &dir, "02-drag-over");
+            ring.load(vec![sample.clone().unwrap_or_default()]);
             pause(800).await;
             ring.debug_hover_wedge(0);
             pause(300).await;
@@ -61,16 +66,30 @@ pub fn run(ring: Ring, app: adw::Application) {
             ring.debug_converting(0.62);
             pause(300).await;
             capture(&ring.window(), &dir, "05-converting");
-            ring.debug_success();
+            // Into Downloads, as a user's conversion would; run with a
+            // throwaway HOME.
+            let out = crate::settings::downloads();
+            let _ = std::fs::create_dir_all(&out);
+            ring.debug_convert(out);
+            for _ in 0..300 {
+                pause(100).await;
+                if !ring.debug_is_busy() {
+                    break;
+                }
+            }
             pause(300).await;
             capture(&ring.window(), &dir, "06-success");
+        }
+        ring.window().remove_css_class("keys");
+        // A file with notches (PDF never offers itself at 6 o'clock).
+        if let Some(s) = std::env::var_os("CONVERTINO_SAMPLE2").map(PathBuf::from) {
+            ring.load(vec![s]);
+            pause(800).await;
+            capture(&ring.window(), &dir, "03b-menu-notches");
         }
         ring.debug_error();
         pause(300).await;
         capture(&ring.window(), &dir, "07-error");
-        ring.debug_drag_over();
-        pause(300).await;
-        capture(&ring.window(), &dir, "02-drag-over");
         app.quit();
     });
 }
