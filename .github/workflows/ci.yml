@@ -1,0 +1,67 @@
+name: CI
+
+# Frugal by design: one Linux job, only for pull requests and pushes to main,
+# skipped for docs-only changes, and superseded runs are cancelled.
+on:
+  pull_request:
+    paths-ignore: ["docs/**", "**.md"]
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DENY_VERSION: "0.22.3"
+  CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and conversion tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev bubblewrap ffmpeg pandoc \
+            libreoffice-writer-nogui libreoffice-calc-nogui poppler-utils \
+            libheif-examples libheif-plugin-x265 libheif-plugin-libde265 \
+            desktop-file-utils appstream
+          # Ubuntu 24.04 runners block unprivileged user namespaces, which
+          # Bubblewrap needs. This changes the CI runner only, not the app.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked --features convertino/screenshots -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Desktop file and metainfo
+        run: |
+          desktop-file-validate data/io.github.djshiye.Convertino.desktop
+          appstreamcli validate --no-net data/io.github.djshiye.Convertino.metainfo.xml
+
+      - name: Dependency audit (cargo deny, checksum verified)
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL -o deny.tgz "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  deny.tgz" | sha256sum -c -
+          tar xzf deny.tgz
+          "./${name}/cargo-deny" --log-level error check

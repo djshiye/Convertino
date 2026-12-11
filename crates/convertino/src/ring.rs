@@ -97,6 +97,7 @@ impl Ring {
     }
 
     /// The ring's window.
+    #[cfg(feature = "screenshots")]
     pub fn window(&self) -> gtk::Window {
         self.0.window.clone()
     }

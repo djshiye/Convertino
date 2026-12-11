@@ -91,10 +91,18 @@ impl Engine {
 
     /// Finds the worker: next to the running program, then in libexec.
     pub fn locate_worker() -> Option<PathBuf> {
-        let beside = std::env::current_exe()
+        let dir = std::env::current_exe()
             .ok()
-            .and_then(|exe| exe.parent().map(|d| d.join("convertino-worker")));
-        beside
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        // Beside the app (cargo builds), then PREFIX/libexec (make install).
+        let local = dir.iter().flat_map(|d| {
+            [
+                d.join("convertino-worker"),
+                d.join("../libexec/convertino-worker"),
+            ]
+        });
+        local
+            .collect::<Vec<_>>()
             .into_iter()
             .chain(
                 [
