@@ -344,14 +344,18 @@ Animation), every animation is instant. No exceptions.
 | Ctrl+? | Shortcuts dialog (`AdwShortcutsDialog`) | same | same | same | same |
 
 **Arrow rule.** Each arrow has a direction: ↑ 12 o'clock, → 3, ↓ 6, ← 9.
-1. If focus is not on the wedge nearest that direction, the arrow jumps
-   there. Nearest means the smallest angle between the wedge's centre and
+A **run** is a series of presses of the same arrow with no other key or
+pointer input in between.
+1. On the **first press of a run**, if focus is not on the wedge nearest
+   that direction, the arrow jumps there. Nearest means the smallest angle between the wedge's centre and
    the arrow's direction. A tie goes to the lower-numbered wedge: with 3
    wedges (at 12, 4 and 8 o'clock), ↓ goes to the 4 o'clock wedge.
-2. If focus is already on that wedge, the arrow steps to the next wedge:
-   clockwise for → and ↓, anticlockwise for ← and ↑. So holding one arrow
-   walks the whole ring, and every wedge, diagonals included, is reachable
-   with any arrow.
+2. Every **later press in the run**, and a first press when focus is
+   already on that nearest wedge, steps to the next wedge: clockwise for →
+   and ↓, anticlockwise for ← and ↑. Rule 1 never applies again within a
+   run, so the focus never swings back. With 8 wedges, pressing ↓ three
+   times goes 1 → 5 → 6 → 7. Holding one arrow walks the whole ring, so
+   every wedge, diagonals included, is reachable with any arrow.
 3. Orca reads each move the same way ("PNG, 3 of 8"), as in any menu.
 
 Number keys convert straight away, so keyboard users also get one choice.
@@ -840,8 +844,9 @@ Each line is a pass/fail check.
 21. A scripted press-flick-release toward wedge 8, starting 30 ms after the
     fan-out begins, selects wedge 8.
 22. Arrows: in Menu, ↓ selects the wedge nearest 6 o'clock (with 3
-    wedges, the 4 o'clock one). With 2 to 8 wedges, repeated presses of any
-    single arrow reach every wedge, diagonals included.
+    wedges, the 4 o'clock one). With 8 wedges, starting on 1, ↓ ↓ ↓ goes
+    1 → 5 → 6 → 7 (never back to 5). With 2 to 8 wedges, repeated presses
+    of any single arrow reach every wedge, diagonals included.
 23. Last choice: convert a HEIC to PNG; the next HEIC, pasted, then Enter,
     gives PNG. The wedge order is unchanged.
 24. Sticky Keys on (Settings › Accessibility › Typing): pressing Super, Alt
