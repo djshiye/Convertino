@@ -425,6 +425,7 @@ def s_summon(t):
     The ring maps on top, centred on the pointer, already in Drag over."""
     FW, FH = 960, 640
     dx, dy = 600 - CX, 330 - CY
+    px_c, py_c = 600, 330
     win_bg = t["win"]; side = "#ebebed" if t is THEMES["light"] else "#2e2e32"
     hb = "#ebebed" if t is THEMES["light"] else "#2e2e32"
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{FW}" height="{FH}" viewBox="0 0 {FW} {FH}" role="img" '
@@ -455,9 +456,16 @@ def s_summon(t):
             + hub(t, drag_hub(t), fill=t["accent_tint"], stroke=t["accent"])
             + corner_buttons(t) + hint_pill(t, [(["Esc"], "Cancel")]))
     out.append(f'<g transform="translate({dx},{dy})">{ring}</g>')
-    out.append(f'<rect x="{FW-188}" y="24" width="164" height="60" rx="10" fill="{t["pill"]}"/>'
-               + text(FW - 106, 48, "Holding a file,", 13, 600, t["pill_fg"])
-               + text(FW - 106, 68, "press Super+Alt+C", 13, 600, t["pill_fg"]))
+    # Design annotation, NOT product UI: dashed outline, "Annotation" tag, leader line.
+    ann = "#9141ac" if t is THEMES["light"] else "#dc8add"
+    out.append(f'<rect x="{FW-196}" y="40" width="176" height="62" rx="4" fill="none" stroke="{ann}" '
+               f'stroke-width="1.5" stroke-dasharray="5 4"/>'
+               f'<rect x="{FW-196}" y="24" width="84" height="20" rx="4" fill="{ann}"/>'
+               + text(FW - 154, 38, "Annotation", 11, 700, "#ffffff" if t is THEMES["light"] else "#1d1d20")
+               + text(FW - 108, 66, "User is holding a file", 12, 600, t["fg"])
+               + text(FW - 108, 84, "and presses Super+Alt+C", 12, 600, t["fg"])
+               + f'<path d="M{FW-196},{90} C{FW-200},{130} {px_c+140},{py_c-180} {px_c+128},{py_c-158}" fill="none" '
+                 f'stroke="{ann}" stroke-width="1.5" stroke-dasharray="5 4"/>')
     out.append("</svg>")
     return "".join(out)
 
