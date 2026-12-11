@@ -123,6 +123,7 @@ modules:
       - -DWITH_FFMPEG_DECODER=OFF
       - -DWITH_OpenJPEG_DECODER=OFF
       - -DWITH_OpenJPEG_ENCODER=OFF
+      - -DBUILD_DOCUMENTATION=OFF
     sources:
       - type: archive
         url: https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz
