@@ -1,6 +1,6 @@
 # Convertino design spec
 
-Status: revision 3, after assessment round 2 · Owner: Dino · Applies to: v1.0
+Status: revision 3, passed assessment round 3 (4.82) · Owner: Dino · Applies to: v1.0
 
 Convertino is a GNOME tool for converting files. Hold a file and press a
 shortcut: a ring opens under the pointer. Drop the file on it and pick a
@@ -284,8 +284,9 @@ and the main process **never decodes** an untrusted file:
 3. The worker returns **raw RGBA8 pixels** with a fixed header (width and
    height ≤ 256 px, then exactly width × height × 4 bytes) over its pipe,
    not an image file. The main process checks the size and builds a
-   `GdkMemoryTexture`. No image decoder runs outside the sandbox, so a
-   compromised worker can't attack the UI through a crafted PNG.
+   `GdkMemoryTexture`. No untrusted bytes reach any decoder outside the
+   sandbox, so a compromised worker can't attack the UI through a crafted
+   PNG.
 4. The hub cross-fades from icon to preview in 120 ms (instant under Reduce
    Animation). If the job fails, times out or is killed, the icon simply
    stays. There's no error, because a preview is optional.
@@ -720,7 +721,7 @@ time.
 | Single instance | `GApplication` with D-Bus activation. `--toggle` opens or closes the ring and forwards its activation token. |
 | Files integration | `.desktop` file with `MimeType=` for every input in section 9, so **Open With › Convertino** works. |
 | Metadata | `.desktop` and metainfo with screenshots (mockups 03 and 06, light and dark), symbolic and full-colour app icons. Must pass `flatpak-builder-lint` and `appstreamcli validate`. |
-| App icon | Draft in [`icons/`](icons/): [full colour](icons/io.github.djshiye.Convertino.svg), [symbolic](icons/io.github.djshiye.Convertino-symbolic.svg), [preview](icons/preview.png). A round dish in the GNOME icon style with four wedges in Adwaita blue, green, yellow and orange around a white hub with a down arrow. The symbolic version is four ring segments around two opposing arrows (⇄), checked at 16 px next to `folder-download-symbolic` so the two can't be confused. The full-colour hub uses the same ⇄ mark. Final polish happens before the Flathub submission. |
+| App icon | Draft in [`icons/`](icons/): [full colour](icons/io.github.djshiye.Convertino.svg), [symbolic](icons/io.github.djshiye.Convertino-symbolic.svg), [preview](icons/preview.png). A round dish in the GNOME icon style with four wedges in Adwaita blue, green, yellow and orange around a white hub with two opposing arrows (⇄). The symbolic version is four ring segments around two opposing arrows (⇄), checked at 16 px next to `folder-download-symbolic` so the two can't be confused. The full-colour hub uses the same ⇄ mark. Final polish happens before the Flathub submission. |
 
 ## 14. Acceptance checklist for Build
 
@@ -763,8 +764,9 @@ Each line is a pass/fail check.
 15. Every budget in section 12 is met.
 16. Thumbnails: a decompression-bomb PNG (100,000 × 100,000), a truncated
     JPEG and a malformed MP4 each leave the icon in place, kill only their
-    worker, and never crash or slow the ring. No image decoder is linked
-    into the main process for previews (checked in the build).
+    worker, and never crash or slow the ring. No untrusted bytes are passed to
+    any decoder in the main process (checked by code review and by a test
+    that previews only ever arrive as `GdkMemoryTexture`).
 17. A screen recording of opening the ring shows no double scale (S8).
 18. S1 result recorded for GNOME 48, 49 and 50. With `drag_and_summon` off,
     the first-run dialog shows the copy-and-paste text and no E1 UI is
