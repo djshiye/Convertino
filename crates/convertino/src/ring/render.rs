@@ -72,22 +72,29 @@ impl Ring {
                     .shown
                     .iter()
                     .position(|s| s.offered && s.slot.format == *target);
-                for (n, w) in wedges.iter().enumerate() {
-                    if Some(n) == idx {
-                        w.add_css_class("active");
-                    } else {
-                        // Faded wedges keep their shape but drop their text,
-                        // so the Cancel button reads cleanly over them.
-                        w.add_css_class("faded");
-                        w.add_css_class("quiet");
-                    }
-                    w.set_focusable(false);
-                }
                 // Cancel goes in the lower band, or the upper one when the
                 // chosen wedge sits at the bottom.
                 let chosen_low = idx
                     .and_then(|i| state.shown.get(i))
                     .is_some_and(|s| (135.0..=225.0).contains(&s.slot.angle));
+                let cancel_at = if chosen_low { 0.0 } else { 180.0 };
+                for (n, w) in wedges.iter().enumerate() {
+                    if Some(n) == idx {
+                        w.add_css_class("active");
+                    } else {
+                        // Other wedges fade but keep their labels, except
+                        // the ones under Cancel, so it reads cleanly.
+                        w.add_css_class("faded");
+                        let under_cancel = state
+                            .shown
+                            .get(n)
+                            .is_some_and(|s| slots::distance(s.slot.angle, cancel_at) < 40.0);
+                        if under_cancel {
+                            w.add_css_class("quiet");
+                        }
+                    }
+                    w.set_focusable(false);
+                }
                 let cancel_panel = if chosen_low { st.top() } else { st.bottom() };
                 hub.set_mode(HubMode::Progress(*progress));
                 let pct = progress.map(|p| format!("{}%", (p * 100.0).round() as u32));

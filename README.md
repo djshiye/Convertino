@@ -15,11 +15,24 @@ file lands in Downloads and the original is never touched.
 ## Private by design
 
 Files never leave the computer. Each conversion runs in its own
-`convertino-worker` process inside [Bubblewrap](https://github.com/containers/bubblewrap):
-no network, no access to your home folder, a read-only view of the one input
-file and a private output folder. Results are moved into place without ever
-overwriting a file (`photo (1).jpg`). Memory, time and output size are capped,
-and zip bombs are refused.
+`convertino-worker` process in a sandbox: no network, no access to your home
+folder, a read-only view of the one input file and a private output folder.
+Results are moved into place without overwriting a file (`photo (1).jpg`),
+unless you choose Replace. Memory, time and output size are capped, and zip
+bombs are refused.
+
+The sandbox is, in order of preference:
+
+1. **Flatpak** (recommended): `flatpak-spawn --sandbox`.
+2. **[Bubblewrap](https://github.com/containers/bubblewrap)**, when the system
+   allows unprivileged user namespaces.
+3. **Landlock and seccomp**, when it doesn't, as on a stock Ubuntu 24.04
+   desktop, which blocks them through AppArmor. Everything still works except
+   LibreOffice, which can't run under Landlock. So in this mode **DOCX, ODT
+   and ODS output, and conversions of documents and sheets to PDF, are not
+   offered**. Use the Flatpak, or allow Bubblewrap, to get them back.
+
+If none of these can start, nothing runs, and the ring says how to fix it.
 
 ## Keys
 
@@ -33,7 +46,7 @@ and zip bombs are refused.
 
 ## Build and install
 
-Needs Rust 1.88+, GTK 4.14+, libadwaita 1.5+ and Bubblewrap. Conversions use
+Needs Rust 1.88+, GTK 4.14+, libadwaita 1.5+, and Bubblewrap or Linux 5.13+ (Landlock). Conversions use
 these tools when present; a format whose tool is missing is simply not offered:
 FFmpeg (audio, video), Pandoc (Markdown, HTML), LibreOffice (DOCX, ODT, ODS,
 PDF output), Poppler (PDF input) and libheif (HEIC).

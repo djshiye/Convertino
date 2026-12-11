@@ -212,9 +212,6 @@ mod imp {
             snapshot.append_fill(&path, gsk::FillRule::Winding, &obj.color());
             let pal = self.palette.get();
             let s = self.scale.get();
-            if pal.high_contrast {
-                snapshot.append_stroke(&path, &gsk::Stroke::new(1.0 * s), &pal.border);
-            }
             // The same state flag CSS uses for :focus-visible, so the fill
             // and the ring always agree.
             if obj.state_flags().contains(gtk::StateFlags::FOCUS_VISIBLE) {

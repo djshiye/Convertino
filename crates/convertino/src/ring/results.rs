@@ -31,15 +31,15 @@ impl Ring {
             if token.is_cancelled() {
                 return;
             }
-            let mut rgba = p.rgba;
-            frame(&mut rgba, p.width as usize, p.height as usize);
+            let (w, h, mut rgba) = top_square(p.width as usize, p.height as usize, p.rgba);
+            frame(&mut rgba, w, h);
             let bytes = glib::Bytes::from_owned(rgba);
             let texture = gdk::MemoryTexture::new(
-                p.width as i32,
-                p.height as i32,
+                w as i32,
+                h as i32,
                 gdk::MemoryFormat::R8g8b8a8,
                 &bytes,
-                p.width as usize * 4,
+                w * 4,
             );
             let r = Ring(i);
             r.0.state.borrow_mut().preview = Some(texture.clone().upcast());
@@ -127,6 +127,17 @@ impl Ring {
     }
 }
 
+/// Keeps the top square of a tall picture, such as a document page, so
+/// its heading is large enough to recognise in the hub.
+fn top_square(w: usize, h: usize, mut rgba: Vec<u8>) -> (usize, usize, Vec<u8>) {
+    if h > w * 6 / 5 {
+        rgba.truncate(w * w * 4);
+        (w, w, rgba)
+    } else {
+        (w, h, rgba)
+    }
+}
+
 /// Darkens a preview's outermost pixels slightly, so a white page or photo
 /// edge stays visible on the light hub.
 fn frame(rgba: &mut [u8], w: usize, h: usize) {
@@ -150,6 +161,14 @@ fn frame(rgba: &mut [u8], w: usize, h: usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tall_pictures_keep_their_top() {
+        let (w, h, px) = super::top_square(2, 4, vec![7u8; 2 * 4 * 4]);
+        assert_eq!((w, h, px.len()), (2, 2, 16));
+        let (w, h, _) = super::top_square(4, 4, vec![0u8; 64]);
+        assert_eq!((w, h), (4, 4));
+    }
+
     #[test]
     fn frame_darkens_only_the_edge() {
         let mut px = vec![255u8; 3 * 3 * 4];

@@ -191,12 +191,8 @@ mod imp {
             let circle = b.to_path();
             snapshot.append_fill(&circle, gsk::FillRule::Winding, &surface);
             snapshot.append_stroke(&circle, &gsk::Stroke::new(1.0), &border);
-            let mut child = obj.first_child();
-            while let Some(c) = child {
-                obj.snapshot_child(&c, snapshot);
-                child = c.next_sibling();
-            }
-            // High contrast: the gaps become 2 px foreground lines (spec 5.4).
+            // High contrast: the gaps become 2 px foreground lines (spec
+            // 5.4), drawn under the wedges and panels.
             if self.high_contrast.get() {
                 let fg = self
                     .swatches
@@ -212,6 +208,11 @@ mod imp {
                     lines.line_to(cx + x1, cy + y1);
                 }
                 snapshot.append_stroke(&lines.to_path(), &gsk::Stroke::new(2.0 * s), &fg);
+            }
+            let mut child = obj.first_child();
+            while let Some(c) = child {
+                obj.snapshot_child(&c, snapshot);
+                child = c.next_sibling();
             }
         }
     }

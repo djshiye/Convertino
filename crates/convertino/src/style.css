@@ -81,3 +81,7 @@ wedge.notch { opacity: 0.32; }
 /* High contrast (spec 5.4). */
 window.hc .swatch-border { color: @borders; }
 window.hc wedge.faded { opacity: 0.6; }
+window.hc wedge:not(.active):not(.hover):not(:focus-visible) .wedge-hint,
+window.hc hub .hub-subtitle,
+window.hc .ring-top label.secondary,
+window.hc .ring-bottom label.secondary { color: @window_fg_color; opacity: 1; }
