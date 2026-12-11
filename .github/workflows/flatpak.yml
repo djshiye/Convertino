@@ -52,7 +52,7 @@ jobs:
           # The linter's sandbox can't write to the checkout (owned by the
           # runner's user), so lint a copy in a folder it can write.
           work=$(mktemp -d /tmp/lint.XXXXXX)
-          git archive HEAD | tar -x -C "$work"
+          cp -r build-aux data crates Cargo.toml Cargo.lock "$work"/
           (cd "$work" && flatpak run --filesystem="$work" --command=flatpak-builder-lint org.flatpak.Builder manifest "$APP_MANIFEST") > lint-manifest.json || true
           python3 -I build-aux/lint-check.py lint-manifest.json
 
