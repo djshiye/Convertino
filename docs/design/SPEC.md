@@ -151,8 +151,10 @@ pointer is on, and the ring is drawn at the pointer inside it.
 | 07 | Error | Error icon on an error tint, "Couldn't convert". | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | 03, closed |
 
 Extra mockups: 09 shows E1 over a Files window, 10 shows a 60-character file
-name, 11 shows an error with a 4-line body at Large Text, and 12 shows a PNG
-with its own slot left as a notch.
+name, 11 shows an error with a 4-line body at Large Text, 12 shows a PNG
+with its own slot left as a notch, and 13 (an MP3) and 14 (a Markdown file)
+show the uneven 45° to 90° sectors of five-slot families with a 45° wedge
+hovered.
 
 Cancelling (05 → 03): the partial output is deleted, the ring returns to the
 Menu with the same file loaded, and a toast says "Conversion cancelled".
@@ -359,8 +361,9 @@ pointer input in between.
    every wedge, diagonals included, is reachable with any arrow.
 3. Notches are skipped by every rule above: only wedges can be nearest or
    next.
-4. Orca reads each move the same way ("PNG, 3 of 8"), counting only the
-   wedges shown, as in any menu.
+4. Orca reads each move the same way: name, position among the wedges
+   shown, then the slot's key ("PDF, 2 of 3, key 4"). The position and the
+   key differ whenever there is a notch, so both are spoken.
 
 Number keys convert straight away, so keyboard users also get one choice.
 When opened by the shortcut, focus starts on the hub (Idle). In Menu it
@@ -390,7 +393,7 @@ anything else on the clipboard are never read.
 |---|---|---|---|
 | Window | `dialog` | "Convertino" | Description: "Choose or drop a file to convert it" |
 | Ring | `menu` (Menu states), `group` (Idle) | "Formats for holiday.heic" | |
-| Target wedge | `menu-item` | "JPEG, photos, small" (always includes the second line, even when it isn't drawn) | `aria-keyshortcuts` "1"; position "1 of 8" from the menu role |
+| Target wedge | `menu-item` | "JPEG, photos, small" (always includes the second line, even when it isn't drawn) | `aria-keyshortcuts` set to the slot's key (9.8); position counts only the wedges shown, so a DOCX's PDF is "2 of 3" with key "4". Notches are not in the accessible tree. |
 | Family wedge | `button` | "Choose an image…" | |
 | Hub | `button` (Idle), `img` (Menu) | "Choose a file…" / "holiday.heic, HEIC image, 4.2 MB" | |
 | Progress | `progress-bar` | "Converting to JPEG" | value now/min/max updated |
@@ -406,7 +409,7 @@ Use `gtk_accessible_announce` (GTK ≥ 4.14) with polite priority unless noted.
 | Moment | Announcement |
 |---|---|
 | Open | "Convertino. Press Control V to paste a copied file, or Control O to choose one." (In Drag over: "Convertino. holiday.heic. 8 formats. Release on a format.") |
-| File loaded | "holiday.heic loaded. 8 formats. JPEG, 1 of 8. Press a number to convert, or Escape to close." |
+| File loaded | "holiday.heic loaded. 8 formats. JPEG, 1 of 8, key 1. Press a number to convert, or Escape to close." (A DOCX: "Q4 report.docx loaded. 3 formats. PDF, 2 of 3, key 4. …") |
 | Unsupported | (assertive) "Can't convert ZIP files." |
 | Ctrl+V with no files on the clipboard | (assertive) "Nothing to paste. Copy a file in Files first." |
 | Progress | Every 25%: "25 percent". Never more often than every 2 s. |
@@ -435,6 +438,13 @@ menus:
     selects what is highlighted, so what lights up is still what you get.
   - The hub selects nothing. The whole sector of a wedge, plus the 64 px
     release margin below, pulls in near misses.
+  - Notch versus hysteresis: a click or release selects whatever is
+    highlighted at that moment. So within the first 8° of a notch next to
+    the highlighted wedge, the wedge still holds the highlight and a click
+    there selects it. Past 8° the highlight clears and a click does
+    nothing. Hysteresis needs a highlight to hold, so a click with no prior
+    hover (touch, or a click right after the ring opens) uses the plain
+    angle rule, and a notch then does nothing.
   - Nothing moves to show it. Wedges never shift or stretch toward the
     pointer, so the ring stays still and calm.
 - For **releases** (a drop in Drag over, or a press-flick-release in Menu),
@@ -699,6 +709,9 @@ R1). The tables above are the slot maps. The rules:
 - A target the input can't use, including its own format, leaves a notch
   (5.1). The other wedges never move or resize to fill it, and the gaps in
   the rim numbers are expected (a DOCX shows 3, 4, 5).
+- A wedge's label sits on its slot's compass angle, not at the middle of its
+  sector, so a format's label is in the same place for every input even when
+  neighbouring slots make the sector uneven (mockups 13 and 14).
 - A slot map is part of the design. A new format gets a free slot in its
   family; an existing slot never moves, so muscle memory survives updates.
 
@@ -859,7 +872,7 @@ Each line is a pass/fail check.
    outside dismiss in every state.
 7. Orca speaks each line of 6.4 (recorded run). The ring never closes by
    itself.
-8. Screenshots of states 01–07 and mockups 09–12, light and dark, at 100%
+8. Screenshots of states 01–07 and mockups 09–14, light and dark, at 100%
    and 200% scale, compared with the mockups. Any visible difference over
    2 px is a defect.
 9. All text pairs ≥ 4.5:1 and graphics ≥ 3:1, including the focus ring, measured from those screenshots with
@@ -909,7 +922,8 @@ Each line is a pass/fail check.
     jitter at the wedge centres never select the wrong wedge.
 26. Magnetism (unit test): with a wedge highlighted, pointer jitter of ±6°
     across its boundary never moves the highlight; a 10° move into the
-    neighbour does.
+    neighbour does. Moving 5° into a notch from a highlighted wedge and
+    clicking selects that wedge; 10° in, the click does nothing.
 27. `flatpak-builder-lint`, `appstreamcli validate` and `cargo deny check`
     pass.
 

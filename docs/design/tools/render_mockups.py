@@ -282,7 +282,9 @@ SLOT_MAPS = {
     "images": [(0, "JPEG", "Photos, small"), (45, "AVIF", "Smallest"), (90, "PNG", "Lossless"),
                (135, "GIF", "Animation"), (180, "PDF", "Document"), (225, "TIFF", "Print"),
                (270, "WebP", "For the web"), (315, "BMP", "Legacy apps")],
-    "documents": [(0, "DOCX", "Word"), (45, "HTML", "Web page"), (90, "Markdown", "Plain text"),
+    "audio": [(0, "MP3", "Plays anywhere"), (45, "Opus", "Small, modern"), (90, "M4A", "Apple devices"),
+              (180, "FLAC", "Lossless"), (270, "WAV", "Uncompressed")],
+    "documents": [(0, "DOCX", "Microsoft Word"), (45, "HTML", "Web page"), (90, "Markdown", "Plain text"),
                   (180, "PDF", "Share, print"), (270, "ODT", "LibreOffice")],
 }
 
@@ -586,12 +588,31 @@ def s_notch(t):
     return frame(t, body, "Menu: PNG input, its own format left as an empty notch at 3 o'clock")
 
 
+def s_audio(t):
+    # MP3 input: 12 o'clock is its own notch; uneven 45-90 degree sectors, hover on Opus (the 45 degree one).
+    inner = (icon("audio", CX, CY - 22, 30, t["accent_text"], 1.5)
+             + text(CX, CY + 14, "interview.mp3", 14, 700, t["fg"])
+             + text(CX, CY + 31, "MP3 · 6.1 MB", 12, 500, t["fg2"]))
+    body = (surface(t) + slot_wedges(t, "audio", {"Opus", "M4A", "FLAC", "WAV"}, active="Opus") + hub(t, inner))
+    return frame(t, body, "Menu: MP3 input, own slot at 12 o'clock left as a notch, Opus under pointer")
+
+
+def s_markdown(t):
+    # Markdown input: its own slot at 3 o'clock is a notch; HTML (45 degree sector) under pointer.
+    inner = (icon("md", CX, CY - 22, 30, t["accent_text"], 1.5)
+             + text(CX, CY + 14, "README.md", 14, 700, t["fg"])
+             + text(CX, CY + 31, "Markdown · 12 KB", 12, 500, t["fg2"]))
+    body = (surface(t) + slot_wedges(t, "documents", {"DOCX", "HTML", "PDF", "ODT"}, active="HTML") + hub(t, inner))
+    return frame(t, body, "Menu: Markdown input, own slot at 3 o'clock left as a notch, HTML under pointer")
+
+
 STATES = [
     ("01-idle", s_idle), ("02-drag-over", s_drag), ("03-menu-image", s_menu_image),
     ("04-menu-keyboard", s_menu_doc_kb), ("05-converting", s_converting),
     ("06-success", s_success), ("07-error", s_error), ("08-preferences", s_prefs), ("09-drag-and-summon", s_summon),
     ("10-long-name", s_long_name), ("11-large-text-error", s_large_error),
     ("12-own-format-notch", s_notch),
+    ("13-audio-mp3", s_audio), ("14-markdown", s_markdown),
 ]
 
 if __name__ == "__main__":
