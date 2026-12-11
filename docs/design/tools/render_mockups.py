@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Generate the Convertino design mockups as SVG.
+
+Run:  python3 docs/design/tools/render_mockups.py
+Then: node docs/design/tools/rasterize.js   (PNG at 1x and 2x)
+
+The geometry and colours here are the reference values from SPEC.md
+section 5. Change them there first, then here.
+"""
+import math
+import pathlib
+
+OUT = pathlib.Path(__file__).resolve().parent.parent / "mockups"
+OUT.mkdir(exist_ok=True)
+
+# Frame and ring geometry (logical px, 1x)
+W, H = 560, 600
+CX, CY = 280, 276
+SURFACE_R = 202     # outer edge of the ring surface (rim carries the 1–8 key numbers)
+WEDGE_R1 = 82       # inner edge of wedges
+WEDGE_R2 = 178      # outer edge of wedges
+HUB_R = 72          # centre drop zone
+GAP = 4             # gap between wedges (drawn as surface-coloured stroke)
+
+FONT = "Inter, 'Adwaita Sans', Cantarell, sans-serif"
+
+THEMES = {
+    "light": dict(
+        wall1="#cfe0f5", wall2="#a9c4e8", wall3="#e8eef7",
+        surface="#ffffff", surface_border="rgba(0,0,6,0.12)",
+        shadow="rgba(0,0,6,0.28)",
+        wedge="#f1f1f3", wedge_dim="#f6f6f7",
+        hub="#fafafb",
+        fg="#2e2e33", fg2="#5e5e66", fg_faint="#9a9aa2",
+        accent="#3584e4", accent_strong="#2967b2", accent_fg="#ffffff",
+        accent_tint="rgba(53,132,228,0.12)", accent_text="#1c63c4",
+        focus="rgba(53,132,228,0.6)",
+        success="#1b8553", success_bg="rgba(38,162,105,0.14)",
+        error="#c01c28", error_bg="rgba(224,27,36,0.10)",
+        pill="rgba(0,0,6,0.62)", pill_fg="#ffffff",
+        btn="#ebebed", btn_fg="#2e2e33",
+        key="rgba(255,255,255,0.18)",
+        thumb1="#f6d365", thumb2="#fda085",
+        win="#fafafb", row="#ffffff", row_border="rgba(0,0,6,0.08)",
+        switch_off="#d4d4d8",
+    ),
+    "dark": dict(
+        wall1="#1f2a3a", wall2="#15202e", wall3="#2a3546",
+        surface="#36363a", surface_border="rgba(255,255,255,0.10)",
+        shadow="rgba(0,0,0,0.55)",
+        wedge="#424247", wedge_dim="#3c3c40",
+        hub="#2e2e32",
+        fg="#ffffff", fg2="#c0c0c6", fg_faint="#8a8a92",
+        accent="#3584e4", accent_strong="#2967b2", accent_fg="#ffffff",
+        accent_tint="rgba(53,132,228,0.22)", accent_text="#8cbcf2",
+        focus="rgba(120,174,237,0.75)",
+        success="#8ff0a4", success_bg="rgba(38,162,105,0.25)",
+        error="#ff938c", error_bg="rgba(224,27,36,0.22)",
+        pill="rgba(0,0,0,0.70)", pill_fg="#ffffff",
+        btn="#4a4a4f", btn_fg="#ffffff",
+        key="rgba(255,255,255,0.16)",
+        thumb1="#f6d365", thumb2="#fda085",
+        win="#222226", row="#2e2e32", row_border="rgba(255,255,255,0.07)",
+        switch_off="#55555a",
+    ),
+}
+
+# 16x16 symbolic icons (stroke, drawn on a 16 grid, Adwaita style)
+ICONS = {
+    "image": '<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><circle cx="5.5" cy="6" r="1.3"/><path d="M2 12l4-4 3 3 2-2 3.5 3.5"/>',
+    "video": '<rect x="1.5" y="3.5" width="9" height="9" rx="2"/><path d="M10.5 7l4-2.5v7l-4-2.5"/>',
+    "audio": '<path d="M6 12.5V3.5l7-1.5v9"/><circle cx="4" cy="12.5" r="2"/><circle cx="11" cy="11" r="2"/>',
+    "pdf": '<path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/><path d="M5.5 8.5h5M5.5 11h5"/>',
+    "doc": '<path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/><path d="M5.5 7.5h5M5.5 9.5h5M5.5 11.5h3"/>',
+    "md": '<rect x="1" y="3.5" width="14" height="9" rx="2"/><path d="M3.5 10V6l2 2 2-2v4M11 6v4M9.5 8.5L11 10l1.5-1.5"/>',
+    "table": '<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 6.5h13M1.5 10h13M6 2.5v11"/>',
+    "drop": '<path d="M8 2v8M4.5 6.5L8 10l3.5-3.5"/><path d="M2 10.5v1.5a2 2 0 002 2h8a2 2 0 002-2v-1.5"/>',
+    "close": '<path d="M4 4l8 8M12 4l-8 8"/>',
+    "gear": '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+    "check": '<path d="M3.5 8.5l3 3 6-7"/>',
+    "error": '<path d="M8 4.5v4.5"/><circle cx="8" cy="11.6" r="0.4"/>',
+    "folder": '<path d="M1.5 4a1.5 1.5 0 011.5-1.5h3l1.5 1.5h5.5A1.5 1.5 0 0114.5 5.5v6.5a1.5 1.5 0 01-1.5 1.5H3A1.5 1.5 0 011.5 12z"/>',
+    "keyboard": '<rect x="1" y="4" width="14" height="8" rx="1.5"/><path d="M4 7h1M7.5 7h1M11 7h1M4.5 9.5h7"/>',
+}
+
+
+def icon(name, x, y, size, color, sw=1.5):
+    s = size / 16
+    return (f'<g transform="translate({x - size/2:.1f},{y - size/2:.1f}) scale({s:.4f})" '
+            f'fill="none" stroke="{color}" stroke-width="{sw/s*s:.2f}" stroke-linecap="round" '
+            f'stroke-linejoin="round" aria-hidden="true">{ICONS[name]}</g>')
+
+
+def pol(r, deg):
+    a = math.radians(deg - 90)  # 0 deg = 12 o'clock, clockwise
+    return CX + r * math.cos(a), CY + r * math.sin(a)
+
+
+def sector(a0, a1, r1=WEDGE_R1, r2=WEDGE_R2):
+    large = 1 if (a1 - a0) > 180 else 0
+    x0, y0 = pol(r2, a0); x1, y1 = pol(r2, a1)
+    x2, y2 = pol(r1, a1); x3, y3 = pol(r1, a0)
+    if a1 - a0 >= 359.9:
+        # full ring
+        return (f"M{CX},{CY-r2} a{r2},{r2} 0 1,1 0,{2*r2} a{r2},{r2} 0 1,1 0,{-2*r2}z "
+                f"M{CX},{CY-r1} a{r1},{r1} 0 1,0 0,{2*r1} a{r1},{r1} 0 1,0 0,{-2*r1}z")
+    return (f"M{x0:.2f},{y0:.2f} A{r2},{r2} 0 {large},1 {x1:.2f},{y1:.2f} "
+            f"L{x2:.2f},{y2:.2f} A{r1},{r1} 0 {large},0 {x3:.2f},{y3:.2f}Z")
+
+
+def text(x, y, s, size=14, weight=400, color="#000", anchor="middle", extra=""):
+    s = s.replace("&", "&amp;").replace("<", "&lt;")
+    return (f'<text x="{x:.1f}" y="{y:.1f}" font-family="{FONT}" font-size="{size}" '
+            f'font-weight="{weight}" fill="{color}" text-anchor="{anchor}" {extra}>{s}</text>')
+
+
+def keycap(x, y, label, t):
+    w = 8 + 7.2 * len(label)
+    return (f'<rect x="{x:.1f}" y="{y-11:.1f}" width="{w:.1f}" height="20" rx="5" fill="{t["key"]}"/>'
+            + text(x + w / 2, y + 3.5, label, 12, 600, t["pill_fg"])), w
+
+
+def hint_pill(t, items):
+    # items: list of (keys, label)
+    parts, x = [], 0
+    inner = []
+    for keys, label in items:
+        for k in keys:
+            svg, w = keycap(x, 0, k, t)
+            inner.append(svg); x += w + 4
+        x += 2
+        inner.append(text(x, 4, label, 13, 500, t["pill_fg"], "start"))
+        x += 7.4 * len(label) + 18
+    total = x - 12
+    px = CX - total / 2 - 14
+    py = CY + SURFACE_R + 34
+    parts.append(f'<rect x="{px:.1f}" y="{py-17:.1f}" width="{total+28:.1f}" height="34" rx="17" fill="{t["pill"]}"/>')
+    parts.append(f'<g transform="translate({px+14:.1f},{py:.1f})">' + "".join(inner) + "</g>")
+    return "".join(parts)
+
+
+def backdrop(t):
+    return (f'<defs><linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">'
+            f'<stop offset="0" stop-color="{t["wall3"]}"/><stop offset="0.55" stop-color="{t["wall1"]}"/>'
+            f'<stop offset="1" stop-color="{t["wall2"]}"/></linearGradient>'
+            f'<filter id="sh" x="-30%" y="-30%" width="160%" height="160%">'
+            f'<feDropShadow dx="0" dy="6" stdDeviation="14" flood-color="{t["shadow"]}"/></filter>'
+            f'<filter id="shs" x="-100%" y="-100%" width="300%" height="300%">'
+            f'<feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="{t["shadow"]}"/></filter>'
+            f'<linearGradient id="thumb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{t["thumb1"]}"/>'
+            f'<stop offset="1" stop-color="{t["thumb2"]}"/></linearGradient></defs>'
+            f'<rect width="{W}" height="{H}" fill="url(#wall)"/>')
+
+
+def surface(t):
+    return (f'<circle cx="{CX}" cy="{CY}" r="{SURFACE_R}" fill="{t["surface"]}" filter="url(#sh)"/>'
+            f'<circle cx="{CX}" cy="{CY}" r="{SURFACE_R-0.5}" fill="none" stroke="{t["surface_border"]}"/>')
+
+
+def corner_buttons(t):
+    out = []
+    for deg, ic, lbl in ((-45, "gear", "Preferences"), (45, "close", "Close")):
+        x, y = pol(SURFACE_R + 24, deg)
+        out.append(f'<g role="button" aria-label="{lbl}"><circle cx="{x:.1f}" cy="{y:.1f}" r="17" fill="{t["surface"]}" '
+                   f'stroke="{t["surface_border"]}" filter="url(#shs)"/>' + icon(ic, x, y, 16, t["fg"]) + "</g>")
+    return "".join(out)
+
+
+def wedges(t, items, active=None, focus=None, dim_all=False, faded=None, numbers=True):
+    n = len(items)
+    span = 360 / n
+    start = -span / 2
+    out = []
+    for i, it in enumerate(items):
+        a0 = start + i * span; a1 = a0 + span
+        is_active = (i == active)
+        fill = t["accent_strong"] if is_active else (t["wedge_dim"] if dim_all else t["wedge"])
+        op = 1.0
+        if faded is not None and i != faded:
+            op = 0.38
+        path = sector(a0, a1)
+        out.append(f'<g opacity="{op}" role="menuitem" aria-label="{it["name"]}">')
+        out.append(f'<path d="{path}" fill="{fill}" stroke="{t["surface"]}" stroke-width="{GAP}" stroke-linejoin="round"/>')
+        if i == focus:
+            fr = sector(a0 + 1.3, a1 - 1.3, WEDGE_R1 + 4, WEDGE_R2 - 4)
+            out.append(f'<path d="{fr}" fill="none" stroke="{t["focus"]}" stroke-width="2.5" stroke-linejoin="round"/>')
+        mid = (a0 + a1) / 2
+        lx, ly = pol((WEDGE_R1 + WEDGE_R2) / 2 + 2, mid)
+        fg = t["accent_fg"] if is_active else t["fg"]
+        fg2 = t["accent_fg"] if is_active else t["fg2"]
+        if it.get("icon"):
+            out.append(icon(it["icon"], lx, ly - 14, 20, fg))
+            out.append(text(lx, ly + 12, it["name"], 13, 600, fg))
+        else:
+            out.append(text(lx, ly + (0 if it.get("sub") else 5), it["name"], 16, 700, fg))
+            if it.get("sub"):
+                out.append(text(lx, ly + 16, it["sub"], 12, 500, fg2))
+        if numbers:
+            nx, ny = pol((WEDGE_R2 + SURFACE_R) / 2, mid)
+            out.append(text(nx, ny + 4.5, str(i + 1), 12, 700, t["accent_text"] if is_active else t["fg2"]))
+        out.append("</g>")
+    return "".join(out)
+
+
+def hub(t, inner, ring=None, fill=None, dashed=False, stroke=None):
+    out = [f'<circle cx="{CX}" cy="{CY}" r="{HUB_R}" fill="{fill or t["hub"]}"/>']
+    if dashed:
+        out.append(f'<circle cx="{CX}" cy="{CY}" r="{HUB_R-6}" fill="none" stroke="{stroke or t["fg_faint"]}" '
+                   f'stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round"/>')
+    elif stroke:
+        out.append(f'<circle cx="{CX}" cy="{CY}" r="{HUB_R-6}" fill="none" stroke="{stroke}" stroke-width="2.5"/>')
+    if ring is not None:
+        r = HUB_R - 6
+        c = 2 * math.pi * r
+        out.append(f'<circle cx="{CX}" cy="{CY}" r="{r}" fill="none" stroke="{t["wedge"]}" stroke-width="6"/>')
+        out.append(f'<circle cx="{CX}" cy="{CY}" r="{r}" fill="none" stroke="{t["accent"]}" stroke-width="6" '
+                   f'stroke-linecap="round" stroke-dasharray="{c*ring:.1f} {c:.1f}" '
+                   f'transform="rotate(-90 {CX} {CY})"/>')
+    out.append(inner)
+    return "".join(out)
+
+
+def thumb(t, x, y, w=44, h=34):
+    return (f'<rect x="{x-w/2}" y="{y-h/2}" width="{w}" height="{h}" rx="6" fill="url(#thumb)"/>'
+            f'<path d="M{x-w/2+5},{y+h/2-6} l10,-11 l8,8 l6,-5 l10,8" fill="none" stroke="#fff" stroke-width="2" '
+            f'stroke-linejoin="round" stroke-linecap="round" opacity="0.9"/>'
+            f'<circle cx="{x+w/2-10}" cy="{y-h/2+9}" r="3.5" fill="#fff" opacity="0.9"/>')
+
+
+def doc_thumb(t, x, y):
+    return (f'<path d="M{x-14},{y-19} h18 l10,10 v28 h-28z" fill="{t["surface"]}" stroke="{t["fg2"]}" stroke-width="1.5" stroke-linejoin="round"/>'
+            f'<path d="M{x+4},{y-19} v10 h10" fill="none" stroke="{t["fg2"]}" stroke-width="1.5" stroke-linejoin="round"/>'
+            f'<rect x="{x-14}" y="{y+4}" width="22" height="11" rx="2" fill="#2b5797"/>'
+            + text(x - 3, y + 12.5, "DOCX", 7.5, 800, "#ffffff"))
+
+
+def button(x, y, w, label, t, suggested=False, h=36):
+    fill = t["accent_strong"] if suggested else t["btn"]
+    fg = t["accent_fg"] if suggested else t["btn_fg"]
+    return (f'<g role="button"><rect x="{x-w/2:.1f}" y="{y-h/2:.1f}" width="{w}" height="{h}" rx="{h/2}" fill="{fill}"/>'
+            + text(x, y + 5, label, 14, 600, fg) + "</g>")
+
+
+FAMILIES = [
+    dict(name="Images", icon="image"), dict(name="Video", icon="video"),
+    dict(name="Audio", icon="audio"), dict(name="PDF", icon="pdf"),
+    dict(name="Documents", icon="doc"), dict(name="Markdown", icon="md"),
+    dict(name="Sheets", icon="table"),
+]
+IMAGE_TARGETS = [
+    dict(name="JPEG", sub="Photos, small"), dict(name="PNG", sub="Lossless"),
+    dict(name="WebP", sub="For the web"), dict(name="AVIF", sub="Smallest"),
+    dict(name="GIF", sub="Animation"), dict(name="TIFF", sub="Print"),
+    dict(name="BMP", sub="Legacy apps"), dict(name="PDF", sub="Document"),
+]
+DOC_TARGETS = [
+    dict(name="PDF", sub="Share, print"), dict(name="Markdown", sub="Plain text"),
+    dict(name="ODT", sub="LibreOffice"),
+]
+
+
+def frame(t, body, title):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+            f'role="img" aria-label="{title}"><title>{title}</title>' + backdrop(t) + body + "</svg>")
+
+
+def s_idle(t):
+    inner = (icon("drop", CX, CY - 20, 26, t["accent_text"], 1.6)
+             + text(CX, CY + 12, "Drop a file", 15, 700, t["fg"])
+             + text(CX, CY + 30, "or click to choose", 12, 500, t["fg2"]))
+    body = (surface(t) + wedges(t, FAMILIES, dim_all=True, numbers=False)
+            + hub(t, inner, dashed=True, stroke=t["accent"]) + corner_buttons(t)
+            + hint_pill(t, [(["Ctrl", "V"], "Paste"), (["Ctrl", "O"], "Choose"), (["Esc"], "Close")]))
+    return frame(t, body, "Idle: waiting for a file")
+
+
+def s_drag(t):
+    inner = (thumb(t, CX, CY - 18)
+             + text(CX, CY + 18, "Release to", 13, 500, t["fg2"])
+             + text(CX, CY + 35, "convert", 15, 700, t["fg"]))
+    body = (surface(t) + wedges(t, FAMILIES, dim_all=True, faded=0, focus=0, numbers=False)
+            + hub(t, inner, fill=t["accent_tint"], stroke=t["accent"]) + corner_buttons(t)
+            + hint_pill(t, [(["Esc"], "Cancel")]))
+    return frame(t, body, "Drag over: image detected")
+
+
+def s_menu_image(t):
+    inner = (thumb(t, CX, CY - 22)
+             + text(CX, CY + 14, "holiday.heic", 14, 700, t["fg"])
+             + text(CX, CY + 31, "HEIC · 4.2 MB", 12, 500, t["fg2"]))
+    body = (surface(t) + wedges(t, IMAGE_TARGETS, active=0) + hub(t, inner) + corner_buttons(t)
+            + hint_pill(t, [(["1–8"], "Convert"), (["←", "→"], "Move"), (["Esc"], "Close")]))
+    return frame(t, body, "Menu: image formats, JPEG under pointer")
+
+
+def s_menu_doc_kb(t):
+    inner = (doc_thumb(t, CX, CY - 20)
+             + text(CX, CY + 18, "Q4 report.docx", 14, 700, t["fg"])
+             + text(CX, CY + 35, "Word · 380 KB", 12, 500, t["fg2"]))
+    body = (surface(t) + wedges(t, DOC_TARGETS, active=0, focus=0) + hub(t, inner) + corner_buttons(t)
+            + hint_pill(t, [(["←", "→"], "Move"), (["↵"], "Convert"), (["Esc"], "Close")]))
+    return frame(t, body, "Menu: document formats, keyboard focus on PDF")
+
+
+def s_converting(t):
+    inner = (text(CX, CY + 2, "62%", 24, 700, t["fg"], extra='font-variant-numeric="tabular-nums"')
+             + text(CX, CY + 22, "About 6 s left", 12, 500, t["fg2"]))
+    body = (surface(t) + wedges(t, IMAGE_TARGETS, active=0, faded=0, numbers=False)
+            + hub(t, inner, ring=0.62) + corner_buttons(t)
+            + button(CX, CY + 132, 104, "Cancel", t)
+            + hint_pill(t, [(["Esc"], "Cancel conversion")]))
+    # cover lower wedges behind the button slightly for legibility
+    return frame(t, body, "Converting to JPEG, 62 percent")
+
+
+def s_success(t):
+    inner = (f'<circle cx="{CX}" cy="{CY-16}" r="20" fill="{t["success_bg"]}"/>'
+             + icon("check", CX, CY - 16, 22, t["success"], 2)
+             + text(CX, CY + 20, "Converted", 15, 700, t["fg"]))
+    ring_txt = (text(CX, CY - 112, "holiday.jpg", 15, 700, t["fg"])
+                + text(CX, CY - 92, "Saved in Downloads · 1.1 MB", 12, 500, t["fg2"]))
+    body = (surface(t) + hub(t, inner, fill=t["hub"]) + ring_txt
+            + button(CX - 64, CY + 120, 120, "Show in Files", t)
+            + button(CX + 64, CY + 120, 104, "Open", t, suggested=True)
+            + corner_buttons(t)
+            + hint_pill(t, [(["↵"], "Open"), (["Esc"], "Close")]))
+    return frame(t, body, "Done: saved holiday.jpg")
+
+
+def s_error(t):
+    inner = (f'<circle cx="{CX}" cy="{CY-16}" r="20" fill="{t["error_bg"]}"/>'
+             + f'<circle cx="{CX}" cy="{CY-16}" r="11" fill="none" stroke="{t["error"]}" stroke-width="2"/>'
+             + icon("error", CX, CY - 16, 22, t["error"], 2.2)
+             + text(CX, CY + 20, "Couldn’t convert", 14, 700, t["fg"]))
+    ring_txt = (text(CX, CY - 118, "Q4 report.docx has a password", 14, 700, t["fg"])
+                + text(CX, CY - 99, "Remove the password in your", 12, 500, t["fg2"])
+                + text(CX, CY - 83, "editor, then try again.", 12, 500, t["fg2"]))
+    body = (surface(t) + hub(t, inner) + ring_txt
+            + button(CX - 70, CY + 120, 100, "Details", t)
+            + button(CX + 66, CY + 120, 128, "Choose File…", t, suggested=True)
+            + corner_buttons(t)
+            + hint_pill(t, [(["Esc"], "Close")]))
+    return frame(t, body, "Error: password-protected document")
+
+
+def s_prefs(t):
+    PW, PH = 560, 660
+    rows = [
+        ("Shortcut", None),
+        ("Open Convertino", "kbd:Super+Alt+C"),
+        ("Output", None),
+        ("Save converted files in", "drop:Downloads"),
+        ("If a file with that name exists", "drop:Keep both"),
+        ("Privacy", None),
+        ("Remove location from photos", "sw:on"),
+        ("Appearance", None),
+        ("Show keyboard hints", "sw:on"),
+        ("Quality", None),
+        ("Image and video quality", "drop:Balanced"),
+    ]
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{PW}" height="{PH}" viewBox="0 0 {PW} {PH}" role="img" '
+           f'aria-label="Preferences dialog"><title>Preferences dialog</title>',
+           f'<rect width="{PW}" height="{PH}" fill="{t["win"]}"/>',
+           text(PW / 2, 32, "Preferences", 15, 700, t["fg"]),
+           f'<circle cx="{PW-28}" cy="27" r="13" fill="{t["btn"]}"/>' + icon("close", PW - 28, 27, 14, t["fg"])]
+    y = 70
+    x0, x1 = 32, PW - 32
+    group = []
+
+    def flush(group, y):
+        if not group:
+            return y
+        h = 52 * len(group)
+        out.append(f'<rect x="{x0}" y="{y}" width="{x1-x0}" height="{h}" rx="12" fill="{t["row"]}" '
+                   f'stroke="{t["row_border"]}"/>')
+        for i, (lbl, ctl) in enumerate(group):
+            ry = y + 52 * i
+            if i:
+                out.append(f'<path d="M{x0},{ry} H{x1}" stroke="{t["row_border"]}"/>')
+            out.append(text(x0 + 16, ry + 31, lbl, 14, 500, t["fg"], "start"))
+            kind, val = ctl.split(":", 1)
+            if kind == "kbd":
+                xx = x1 - 16
+                for k in reversed(val.split("+")):
+                    w = 14 + 7.6 * len(k)
+                    xx -= w
+                    out.append(f'<rect x="{xx:.1f}" y="{ry+14}" width="{w:.1f}" height="24" rx="6" fill="{t["btn"]}"/>')
+                    out.append(text(xx + w / 2, ry + 31, k, 12, 600, t["fg"]))
+                    xx -= 4
+            elif kind == "drop":
+                out.append(text(x1 - 38, ry + 31, val, 14, 500, t["fg2"], "end"))
+                out.append(f'<path d="M{x1-30},{ry+23} l5,5 l5,-5" fill="none" stroke="{t["fg2"]}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>')
+            elif kind == "sw":
+                on = val == "on"
+                out.append(f'<rect x="{x1-62}" y="{ry+14}" width="46" height="24" rx="12" fill="{t["accent_strong"] if on else t["switch_off"]}"/>')
+                out.append(f'<circle cx="{x1-28 if on else x1-50}" cy="{ry+26}" r="9" fill="#ffffff"/>')
+        return y + h + 8
+
+    for lbl, ctl in rows:
+        if ctl is None:
+            y = flush(group, y); group = []
+            y += 10
+            out.append(text(x0 + 4, y + 10, lbl, 14, 700, t["fg"], "start"))
+            y += 22
+        else:
+            group.append((lbl, ctl))
+    y = flush(group, y)
+    out.append(text(x0 + 4, y + 18, "Files never leave this computer. Conversions run offline in a sandbox.", 12, 500, t["fg2"], "start"))
+    out.append("</svg>")
+    return "".join(out)
+
+
+def s_bubble(t):
+    # Idle ring after the user clicked another window: collapses to a drop bubble
+    inner = (icon("drop", CX, CY - 12, 26, t["accent_text"], 1.6)
+             + text(CX, CY + 20, "Drop here", 14, 700, t["fg"]))
+    body = (f'<circle cx="{CX}" cy="{CY}" r="{HUB_R+8}" fill="{t["surface"]}" filter="url(#sh)"/>'
+            + hub(t, inner, dashed=True, stroke=t["accent"])
+            + f'<g role="button" aria-label="Close"><circle cx="{CX+62:.1f}" cy="{CY-62:.1f}" r="15" fill="{t["surface"]}" '
+            f'stroke="{t["surface_border"]}" filter="url(#shs)"/>' + icon("close", CX + 62, CY - 62, 14, t["fg"]) + "</g>")
+    return frame(t, body, "Drop bubble: waiting for a dragged file")
+
+
+STATES = [
+    ("01-idle", s_idle), ("02-drag-over", s_drag), ("03-menu-image", s_menu_image),
+    ("04-menu-keyboard", s_menu_doc_kb), ("05-converting", s_converting),
+    ("06-success", s_success), ("07-error", s_error), ("08-preferences", s_prefs), ("09-drop-bubble", s_bubble),
+]
+
+if __name__ == "__main__":
+    for name, fn in STATES:
+        for theme, t in THEMES.items():
+            p = OUT / f"{name}-{theme}.svg"
+            p.write_text(fn(t))
+            print(p.relative_to(OUT.parent.parent.parent))
