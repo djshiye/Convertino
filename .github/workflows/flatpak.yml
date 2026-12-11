@@ -56,16 +56,6 @@ jobs:
           (cd "$work" && flatpak run --filesystem="$work" --command=flatpak-builder-lint org.flatpak.Builder manifest "$APP_MANIFEST") > lint-manifest.json || true
           python3 -I build-aux/lint-check.py lint-manifest.json
 
-      - name: Fresh GNOME runtimes
-        # The image ships the runtimes in a lower overlay layer, which
-        # flatpak can't update in place ("Invalid cross-device link") once
-        # Flathub has a newer build. Remove and install them instead.
-        run: |
-          for ref in org.gnome.Sdk.Locale org.gnome.Sdk org.gnome.Platform.Locale org.gnome.Platform; do
-            flatpak uninstall -y --noninteractive --system "$ref//51" || true
-          done
-          flatpak install -y --noninteractive --system flathub org.gnome.Sdk//51 org.gnome.Platform//51
-
       - name: Build
         uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         with:
