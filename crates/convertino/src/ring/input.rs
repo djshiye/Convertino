@@ -34,10 +34,8 @@ impl Ring {
         let weak = self.weak();
         let track = move |x: f64, y: f64| {
             let Some(i) = weak.upgrade() else { return };
-            if !i.stage.has_pointer() {
-                i.stage.set_pointer(Some((x as f32, y as f32)));
-            }
             let r = Ring(i);
+            r.note_pointer(x, y);
             if r.0.state.borrow().press.is_none() {
                 let (a, rad) = r.0.stage.compass_at(x, y);
                 let lit = r.pick(a, rad, false);
@@ -177,7 +175,7 @@ impl Ring {
                 return gdk::DragAction::empty();
             };
             let r = Ring(i);
-            r.place_from_drag(x, y);
+            r.note_pointer(x, y);
             let (a, rad) = r.0.stage.compass_at(x, y);
             let lit = r.pick(a, rad, true);
             r.light(lit);
@@ -255,6 +253,7 @@ impl Ring {
         }
         let weak = self.weak();
         self.0.window.connect_map(move |_| {
+            super::mark("map");
             if let Some(i) = weak.upgrade() {
                 Ring(i).sync_theme();
             }

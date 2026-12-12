@@ -35,29 +35,37 @@ impl Ring {
         }
     }
 
-    /// Places the ring from a drag position. The first one wins, except
-    /// that a position sent while Shell's open zoom was still running is
-    /// checked again by the first one after it: GNOME 48 scales positions
-    /// during the zoom, so that one can be far off. Later versions send true
-    /// positions, and the check finds nothing to move.
-    pub(super) fn place_from_drag(&self, x: f64, y: f64) {
+    /// Places the ring from a pointer or drag position. Until the fade-in
+    /// starts, the latest position wins, and one that arrives after Shell's
+    /// zoom starts the fade at once. Positions sent during the zoom are
+    /// scaled by it, so after the fade-in the first true position places
+    /// the ring again if it is more than `REPLACE_PX` off.
+    pub(super) fn note_pointer(&self, x: f64, y: f64) {
         let (x, y) = (x as f32, y as f32);
-        let (early, settled) = {
+        let (revealed, settled, early, epoch) = {
             let s = self.0.state.borrow();
-            (s.placed_early, s.zoom_settled)
+            (s.revealed, s.zoom_settled, s.placed_early, s.fade_epoch)
         };
-        match self.0.stage.pointer() {
-            None => {
-                self.0.stage.set_pointer(Some((x, y)));
-                self.0.state.borrow_mut().placed_early = !settled;
-            }
-            Some((px, py)) if early && settled => {
-                if (px - x).hypot(py - y) > REPLACE_PX {
-                    self.0.stage.set_pointer(Some((x, y)));
+        if !revealed {
+            if self.0.stage.pointer() != Some((x, y)) {
+                if !self.0.stage.has_pointer() {
+                    mark("pointer");
                 }
-                self.0.state.borrow_mut().placed_early = false;
+                self.0.stage.set_pointer(Some((x, y)));
             }
-            Some(_) => {}
+            self.0.state.borrow_mut().placed_early = !settled;
+            if settled {
+                self.reveal(epoch);
+            }
+            return;
+        }
+        if early && settled {
+            if let Some((px, py)) = self.0.stage.pointer()
+                && (px - x).hypot(py - y) > REPLACE_PX
+            {
+                self.0.stage.set_pointer(Some((x, y)));
+            }
+            self.0.state.borrow_mut().placed_early = false;
         }
     }
 

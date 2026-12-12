@@ -6,6 +6,7 @@ mod input;
 mod pointer;
 mod render;
 mod results;
+mod timing;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ use crate::settings::{self, OutputPlace, Settings};
 use crate::slots::{self, Arrow, Shown};
 use crate::stage::Stage;
 use crate::wedge::Sector;
+use timing::mark;
 
 /// Messages from the conversion thread.
 enum Msg {
@@ -97,10 +99,14 @@ struct State {
     fade_epoch: u64,
     /// Shell's open zoom is over (or there was none).
     zoom_settled: bool,
-    /// The ring was placed from a drag position sent during Shell's zoom.
-    /// GNOME 48 scales those, so the first drag motion after the zoom
-    /// places the ring again if it is far off.
+    /// The ring was placed from a position sent during Shell's zoom, which
+    /// GNOME scales with the zoom (pointer motion, and GNOME 48 drags), so
+    /// the first position after the zoom places the ring again if it is
+    /// far off.
     placed_early: bool,
+    /// This open has started its fade-in; until then every new pointer
+    /// position moves the ring.
+    revealed: bool,
 }
 
 struct Inner {
@@ -126,6 +132,10 @@ const ACTIVE_FALLBACK: Duration = Duration::from_millis(300);
 /// Opacity while Shell's zoom plays: 1% is under 3 levels of 255 on any
 /// background, so nothing shows, but GTK still draws and GNOME maps it.
 const INVISIBLE: f64 = 0.01;
+
+/// Opacity of the ring's first visible frame when it opens: the 120 ms
+/// ease-out fade one frame in.
+const REVEAL_FROM: f64 = 0.35;
 
 /// The ring window. Cheap to clone.
 #[derive(Clone)]
@@ -247,35 +257,6 @@ impl Ring {
         self.light(lit);
     }
 
-    /// With `CONVERTINO_TIMING` set, prints how long after `since` the next
-    /// frame was painted, and the wall-clock time of that paint (for the
-    /// spec 12 measurements). Does nothing otherwise.
-    pub(super) fn time_to_paint(&self, what: &'static str, since: Instant) {
-        if std::env::var_os("CONVERTINO_TIMING").is_none() {
-            return;
-        }
-        self.0.window.add_tick_callback(move |w, _| {
-            if let Some(clock) = w.frame_clock() {
-                let id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
-                let id2 = id.clone();
-                let handler = clock.connect_after_paint(move |c| {
-                    let wall = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_millis());
-                    eprintln!(
-                        "convertino-timing {what}: {} ms (painted at {wall})",
-                        since.elapsed().as_millis()
-                    );
-                    if let Some(h) = id2.borrow_mut().take() {
-                        c.disconnect(h);
-                    }
-                });
-                id.replace(Some(handler));
-            }
-            glib::ControlFlow::Break
-        });
-    }
-
     fn weak(&self) -> std::rc::Weak<Inner> {
         Rc::downgrade(&self.0)
     }
@@ -305,6 +286,7 @@ impl Ring {
     /// Opens the ring. With files (Open With, command line) they are loaded
     /// and the ring is centred; otherwise it opens at the pointer.
     pub fn show(&self, files: Vec<PathBuf>) {
+        mark("show");
         self.time_to_paint("open", Instant::now());
         let i = &self.0;
         // Preferences may have changed in another instance (GSettings).
@@ -389,6 +371,7 @@ impl Ring {
             s.fade_epoch += 1;
             s.zoom_settled = !fresh;
             s.placed_early = false;
+            s.revealed = !fresh;
             s.fade_epoch
         };
         if !fresh {
@@ -424,6 +407,7 @@ impl Ring {
             let (start, handler) = (start.clone(), handler.clone());
             move |w| {
                 if w.is_active() {
+                    mark("active");
                     start(SHELL_ZOOM_SETTLE);
                     if let Some(h) = handler.take() {
                         w.disconnect(h);
@@ -441,11 +425,12 @@ impl Ring {
         });
     }
 
-    /// Fades in once the ring sits at the pointer. GNOME reports where the
-    /// pointer is only when it enters the window, which can come a little
-    /// after the window is shown; fading in before that would show the ring
-    /// at the screen centre and then jump (seen on GNOME 51). After
-    /// `deadline` it fades in anyway, e.g. when the pointer is on the top bar.
+    /// Fades in once the ring sits at the pointer. GNOME reports where a
+    /// still pointer is only when Shell's open zoom ends; fading in before
+    /// that would show the ring at the screen centre and then jump (seen on
+    /// GNOME 51). So the fade starts the moment a position arrives (see
+    /// `note_pointer`), or at `deadline`, e.g. when the pointer is on the
+    /// top bar and never enters.
     fn fade_when_placed(&self, epoch: u64, deadline: Instant) {
         {
             let mut s = self.0.state.borrow_mut();
@@ -454,14 +439,30 @@ impl Ring {
             }
             s.zoom_settled = true;
         }
-        if self.0.stage.has_pointer() || Instant::now() >= deadline {
-            self.fade(1.0, 120, false);
+        if self.0.stage.has_pointer() {
+            self.reveal(epoch);
             return;
         }
         let this = self.clone();
-        glib::timeout_add_local_once(Duration::from_millis(8), move || {
-            this.fade_when_placed(epoch, deadline);
-        });
+        let wait = deadline.saturating_duration_since(Instant::now());
+        glib::timeout_add_local_once(wait, move || this.reveal(epoch));
+    }
+
+    /// Starts this open's fade-in, once.
+    pub(super) fn reveal(&self, epoch: u64) {
+        {
+            let mut s = self.0.state.borrow_mut();
+            if s.fade_epoch != epoch || s.revealed {
+                return;
+            }
+            s.revealed = true;
+        }
+        mark("fade");
+        self.time_to_paint("reveal", Instant::now());
+        // Start where the 120 ms ease-out would be after one frame, so the
+        // first frame painted already shows the ring.
+        self.0.window.set_opacity(REVEAL_FROM);
+        self.fade(1.0, 104, false);
     }
 
     fn fade(&self, to: f64, ms: u32, then_hide: bool) {
