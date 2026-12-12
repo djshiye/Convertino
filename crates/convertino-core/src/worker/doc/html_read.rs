@@ -100,6 +100,27 @@ fn cell_align(attr: Option<&str>, style: Option<&str>) -> Option<Align> {
     }
 }
 
+/// Whether a `style` attribute asks for a page break before and after the
+/// element.
+fn page_breaks(style: Option<&str>) -> (bool, bool) {
+    let mut out = (false, false);
+    for d in style.unwrap_or_default().split(';') {
+        let Some((k, v)) = d.split_once(':') else {
+            continue;
+        };
+        let page = matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "always" | "page" | "left" | "right" | "recto" | "verso"
+        );
+        match k.trim().to_ascii_lowercase().as_str() {
+            "page-break-before" | "break-before" => out.0 = page,
+            "page-break-after" | "break-after" => out.1 = page,
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Deepest nesting of tags that need an end tag, estimated without parsing.
 /// The HTML parser slows down badly on thousands of nested elements, and no
 /// real page nests anywhere near [`MAX_NESTING`].
@@ -148,6 +169,8 @@ struct Open {
     pre: bool,
     code: bool,
     flow: bool,
+    /// A page break follows the element.
+    after: bool,
 }
 
 /// Reads an HTML document or fragment.
@@ -171,6 +194,11 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                         continue;
                     }
                     let name = el.name();
+                    let (page_before, page_after) = page_breaks(el.attr("style"));
+                    if page_before {
+                        b.break_flow();
+                        b.page_break();
+                    }
                     let mut opened = 0u8;
                     let mut is_pre = false;
                     let mut is_code = false;
@@ -261,6 +289,7 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                         pre: is_pre,
                         code: is_code,
                         flow: FLOW.contains(&name),
+                        after: page_after,
                     });
                 }
                 Node::Text(t) => {
@@ -296,6 +325,10 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                 code = code.saturating_sub(usize::from(o.code));
                 if o.flow {
                     b.break_flow();
+                }
+                if o.after {
+                    b.break_flow();
+                    b.page_break();
                 }
             }
         }

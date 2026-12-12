@@ -1,12 +1,14 @@
 //! DOCX (Office Open XML) to the document model: paragraphs, heading
 //! styles, bold and italic, lists, tables, links and embedded pictures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
 use super::builder::{Builder, Kind};
-use super::docx_parts::{Draw, Rels, heading_level, numbering, part_name, relationships, styles};
+use super::docx_parts::{
+    Draw, Rels, break_styles, heading_level, numbering, part_name, relationships, styles,
+};
 use super::model::{Align, Block, Document, MAX_PICTURE_BYTES, Picture, PictureData, PictureKind};
 use super::xml::{Elem, Ev, parse, part, part_bytes};
 use crate::protocol::WorkerError;
@@ -23,6 +25,12 @@ struct Para {
     rule: bool,
     /// A quotation was opened around the paragraph.
     wrapped: bool,
+    /// `w:pageBreakBefore` set on the paragraph itself, if it says.
+    break_before: Option<bool>,
+    /// Its style starts a new page.
+    style_break: bool,
+    /// A page break inside it split it; the rest is a new paragraph.
+    broke: bool,
 }
 
 /// Run formatting.
@@ -38,6 +46,7 @@ struct Run {
 enum Piece {
     Text(String),
     Break,
+    PageBreak,
     Note(Vec<Block>),
 }
 
@@ -57,6 +66,7 @@ struct Reader<'a> {
     media: HashMap<String, Option<PictureData>>,
     draw: Option<Draw>,
     styles: HashMap<String, u8>,
+    break_styles: HashSet<String>,
     numbering: HashMap<(String, u8), bool>,
     rels: Rels,
     paras: Vec<Para>,
@@ -118,9 +128,14 @@ impl Reader<'_> {
             return;
         }
         p.opened = true;
+        let page_first = p.break_before.unwrap_or(p.style_break);
         let (heading, num) = (p.heading, p.num_id.clone().map(|id| (id, p.ilvl)));
         let (quote, code) = (p.quote, p.code);
         let in_cell = self.b.in_kind(|k| matches!(k, Kind::Cell));
+        if page_first && !in_cell {
+            self.close_lists(0);
+            self.b.page_break();
+        }
         if let (Some((id, lvl)), None, false) = (num, heading, in_cell) {
             let lvl = usize::from(lvl.min(8));
             let ordered = self
@@ -170,26 +185,74 @@ impl Reader<'_> {
         if run.pieces.is_empty() {
             return;
         }
-        self.open_para();
-        if run.bold {
-            self.b.begin(Kind::Strong);
-        }
-        if run.italic {
-            self.b.begin(Kind::Emph);
-        }
+        let mut inside = false;
+        let fmt = (run.bold, run.italic);
         for p in run.pieces {
+            if matches!(p, Piece::PageBreak) {
+                if inside {
+                    self.end_format(fmt);
+                    inside = false;
+                }
+                self.page_break();
+                continue;
+            }
+            if !inside {
+                self.open_para();
+                if run.bold {
+                    self.b.begin(Kind::Strong);
+                }
+                if run.italic {
+                    self.b.begin(Kind::Emph);
+                }
+                inside = true;
+            }
             match p {
                 Piece::Text(t) if run.mono => self.b.code(&t),
                 Piece::Text(t) => self.b.text(&t),
                 Piece::Break => self.b.line_break(),
                 Piece::Note(blocks) => self.b.note(blocks),
+                Piece::PageBreak => {}
             }
         }
-        if run.italic {
+        if inside {
+            self.end_format(fmt);
+        }
+    }
+
+    fn end_format(&mut self, (bold, italic): (bool, bool)) {
+        if italic {
             self.b.end();
         }
-        if run.bold {
+        if bold {
             self.b.end();
+        }
+    }
+
+    /// An explicit page break: the paragraph so far ends, the break is a
+    /// block, and what follows becomes a new paragraph of the same style.
+    fn page_break(&mut self) {
+        let Some(p) = self.paras.last_mut() else {
+            return;
+        };
+        let first = p.break_before.unwrap_or(p.style_break);
+        if p.opened {
+            p.opened = false;
+            let wrapped = std::mem::take(&mut p.wrapped);
+            self.b.end();
+            if wrapped {
+                self.b.end();
+            }
+        } else if !self.b.in_kind(|k| matches!(k, Kind::Cell)) {
+            self.close_lists(0);
+            if first {
+                self.b.page_break();
+            }
+        }
+        self.b.page_break();
+        if let Some(p) = self.paras.last_mut() {
+            p.broke = true;
+            // The style's own break applies once, before the first part.
+            p.break_before = Some(false);
         }
     }
 
@@ -343,6 +406,7 @@ impl Reader<'_> {
             "pStyle" => {
                 if let (Some(p), Some(s)) = (self.paras.last_mut(), val) {
                     p.heading = self.styles.get(s).copied().or_else(|| heading_level(s));
+                    p.style_break = self.break_styles.contains(s);
                     let key = s.to_ascii_lowercase().replace([' ', '-', '_'], "");
                     p.quote = matches!(
                         key.as_str(),
@@ -352,6 +416,11 @@ impl Reader<'_> {
                         key.as_str(),
                         "code" | "sourcecode" | "preformattedtext" | "htmlpreformatted"
                     );
+                }
+            }
+            "pageBreakBefore" => {
+                if let Some(p) = self.paras.last_mut() {
+                    p.break_before = Some(on());
                 }
             }
             "numId" => {
@@ -399,11 +468,13 @@ impl Reader<'_> {
                 }
             }
             "br" | "cr" => {
-                if let Some(r) = self.run.as_mut()
-                    && e.attr("type") != Some("page")
-                {
+                if let Some(r) = self.run.as_mut() {
                     r.flush_text();
-                    r.pieces.push(Piece::Break);
+                    r.pieces.push(if e.attr("type") == Some("page") {
+                        Piece::PageBreak
+                    } else {
+                        Piece::Break
+                    });
                 }
             }
             _ => {}
@@ -426,6 +497,11 @@ impl Reader<'_> {
                     self.paras.pop();
                     self.close_lists(0);
                     self.b.rule();
+                    return;
+                }
+                // A paragraph that ended with a page break has no rest.
+                if self.paras.last().is_some_and(|p| p.broke && !p.opened) {
+                    self.paras.pop();
                     return;
                 }
                 self.open_para();
@@ -461,6 +537,10 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
         styles: match part(&mut zip, "word/styles.xml")? {
             Some(x) => styles(&x)?,
             None => HashMap::new(),
+        },
+        break_styles: match part(&mut zip, "word/styles.xml")? {
+            Some(x) => break_styles(&x)?,
+            None => HashSet::new(),
         },
         numbering: match part(&mut zip, "word/numbering.xml")? {
             Some(x) => numbering(&x)?,

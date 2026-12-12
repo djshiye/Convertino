@@ -68,6 +68,10 @@ struct Reader<'a> {
     quotes: HashSet<String>,
     /// Alignment each paragraph style asks for.
     aligns: HashMap<String, Align>,
+    /// Whether each style breaks the page before and after its block.
+    breaks: HashMap<String, (bool, bool)>,
+    /// Open-element depths whose block ends with a page break.
+    after: Vec<usize>,
     /// Open code spans.
     code: usize,
     /// Open footnotes.
@@ -177,11 +181,29 @@ impl Reader<'_> {
     }
 
     fn start(&mut self, e: &Elem) {
+        let block = !self.styles_only && matches!(e.name.as_str(), "p" | "h" | "table");
+        let (before, after) = match e.attr("style-name") {
+            Some(s) if block => self.breaks.get(s).copied().unwrap_or_default(),
+            _ => (false, false),
+        };
+        if before && self.skip == 0 {
+            self.b.break_flow();
+            self.b.page_break();
+        }
+        let depth = self.open.len();
+        self.start_inner(e);
+        if after && self.open.len() > depth {
+            self.after.push(self.open.len());
+        }
+    }
+
+    fn start_inner(&mut self, e: &Elem) {
         let style_tag = matches!(
             e.name.as_str(),
             "style"
                 | "text-properties"
                 | "paragraph-properties"
+                | "table-properties"
                 | "list-style"
                 | "list-level-style-number"
                 | "list-level-style-bullet"
@@ -346,12 +368,23 @@ impl Reader<'_> {
                     let inherited = self.looks.get(parent).copied().unwrap_or_default();
                     let look = self.looks.entry(n.clone()).or_default();
                     look.mono |= mono_name || inherited.mono;
+                    if let Some(b) = self.breaks.get(parent).copied() {
+                        self.breaks.insert(n.clone(), b);
+                    }
                     if let Some(a) = self.aligns.get(parent).copied() {
                         self.aligns.insert(n, a);
                     }
                 }
             }
-            "paragraph-properties" => {
+            "paragraph-properties" | "table-properties" => {
+                let page = |k| e.attr(k) == Some("page");
+                if let (Some(n), true) = (
+                    self.style.clone(),
+                    page("break-before") || page("break-after"),
+                ) {
+                    self.breaks
+                        .insert(n, (page("break-before"), page("break-after")));
+                }
                 let a = match e.attr("text-align") {
                     Some("end" | "right") => Align::Right,
                     Some("center") => Align::Center,
@@ -390,6 +423,16 @@ impl Reader<'_> {
     }
 
     fn end(&mut self, name: &str) {
+        let depth = self.open.len();
+        self.end_inner(name);
+        if self.after.last() == Some(&depth) && self.open.len() < depth {
+            self.after.pop();
+            self.b.break_flow();
+            self.b.page_break();
+        }
+    }
+
+    fn end_inner(&mut self, name: &str) {
         if self.styles_only && !matches!(name, "style" | "list-style") {
             return;
         }

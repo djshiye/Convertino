@@ -119,6 +119,7 @@ fn blocks<'a>(bs: &'a [Block], out: &mut String, cx: &mut Notes<'a>) {
                 out.push_str("</tbody>\n</table>\n");
             }
             Block::Rule => out.push_str("<hr>\n"),
+            Block::PageBreak => out.push_str("<div style=\"break-after:page\"></div>\n"),
             Block::Image(p) => match &p.data {
                 Some((kind, data)) => out.push_str(&format!(
                     "<p><img src=\"data:{};base64,{}\" alt=\"{}\"></p>\n",

@@ -432,6 +432,11 @@ impl Builder {
         self.push_block(Block::Rule);
     }
 
+    /// Adds an explicit page break.
+    pub fn page_break(&mut self) {
+        self.push_block(Block::PageBreak);
+    }
+
     /// Adds a picture's description.
     pub fn image(&mut self, alt: &str) {
         let alt = alt.trim();

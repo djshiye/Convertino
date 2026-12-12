@@ -49,6 +49,8 @@ pub enum Block {
     Rule,
     /// A picture.
     Image(Picture),
+    /// An explicit page break; the next block starts a new page.
+    PageBreak,
 }
 
 /// How a table column is aligned.
@@ -251,7 +253,7 @@ pub fn block_text(b: &Block) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n"),
-        Block::Rule => String::new(),
+        Block::Rule | Block::PageBreak => String::new(),
     }
 }
 

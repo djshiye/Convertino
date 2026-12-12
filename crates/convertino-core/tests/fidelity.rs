@@ -379,3 +379,50 @@ fn our_documents_keep_their_words() {
         renders_alike(&pdf, &dir.path().join(format!("{from}-render")));
     }
 }
+
+#[test]
+fn page_breaks_are_honoured() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fidelity("lo.docx");
+    // One explicit break (and no hint-only `lastRenderedPageBreak`): two pages.
+    let xml = zip_part(&src, "word/document.xml");
+    let breaks = xml.matches("<w:br w:type=\"page\"/>").count();
+    assert_eq!(breaks, 1, "fixture changed");
+    let pdf = convert("docx", "pdf", &src, dir.path());
+    assert_eq!(common::pdf_page_count(&pdf), breaks + 1);
+    if !poppler() {
+        return;
+    }
+    let page = |n: &str| {
+        let o = Command::new("pdftotext")
+            .args(["-f", n, "-l", n])
+            .arg(&pdf)
+            .arg("-")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert!(page("2").contains("Page two text"), "{}", page("2"));
+    assert!(!page("1").contains("Page two text"), "{}", page("1"));
+    assert!(page("1").contains("Para with"), "{}", page("1"));
+
+    // The break survives DOCX → ODT → DOCX.
+    let odt = convert("docx", "odt", &src, dir.path());
+    let back = convert("odt", "docx", &odt, dir.path());
+    assert!(zip_part(&back, "word/document.xml").contains("w:type=\"page\""));
+}
+
+#[test]
+fn pdf_to_docx_keeps_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fidelity("rich.docx");
+    let pdf = convert("docx", "pdf", &src, dir.path());
+    let images = pdf_pictures(&pdf);
+    assert!(images > 0);
+    let docx = convert("pdf", "docx", &pdf, dir.path());
+    let media = zip_names(&docx)
+        .iter()
+        .filter(|n| n.starts_with("word/media/"))
+        .count();
+    assert_eq!(media, images, "pictures in the PDF and in the DOCX");
+}
