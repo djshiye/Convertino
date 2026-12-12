@@ -87,8 +87,10 @@ pub(crate) fn render_page<'a>(
 fn to_rgb(pix: &Pixmap) -> WResult<RgbImage> {
     let rgb: Vec<u8> = pix
         .data_as_u8_slice()
-        .chunks_exact(4)
-        .flat_map(|p| p.iter().take(3).copied())
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[r, g, b, _]| [*r, *g, *b])
         .collect();
     RgbImage::from_raw(u32::from(pix.width()), u32::from(pix.height()), rgb)
         .ok_or(WorkerError::Failed)

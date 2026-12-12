@@ -34,7 +34,12 @@ mod imp {
         pub sectors: RefCell<Vec<Sector>>,
         pub high_contrast: Cell<bool>,
         pub fan_anim: RefCell<Option<adw::TimedAnimation>>,
+        /// Target wedges (Menu states): `menu-item` (spec 6.3).
         pub wedges: RefCell<Vec<Wedge>>,
+        /// Family wedges (Idle): `button` (spec 6.3). GTK fixes a widget's
+        /// role at construction, so each role has its own set.
+        pub families: RefCell<Vec<Wedge>>,
+        pub family_mode: Cell<bool>,
         pub hub: RefCell<Option<Hub>>,
         pub top: RefCell<Option<gtk::Box>>,
         pub bottom: RefCell<Option<gtk::Box>>,
@@ -76,15 +81,18 @@ mod imp {
                 error: swatch("swatch-error"),
                 fg: swatch("swatch-fg"),
             }));
-            let wedges: Vec<Wedge> = (0..MAX_TARGETS)
-                .map(|_| {
-                    let w = Wedge::new(gtk::AccessibleRole::MenuItem);
-                    w.set_parent(&*obj);
-                    w.set_visible(false);
-                    w
-                })
-                .collect();
-            self.wedges.replace(wedges);
+            let pool = |role| -> Vec<Wedge> {
+                (0..MAX_TARGETS)
+                    .map(|_| {
+                        let w = Wedge::new(role);
+                        w.set_parent(&*obj);
+                        w.set_visible(false);
+                        w
+                    })
+                    .collect()
+            };
+            self.families.replace(pool(gtk::AccessibleRole::Button));
+            self.wedges.replace(pool(gtk::AccessibleRole::MenuItem));
             let hub = Hub::default();
             hub.set_parent(&*obj);
             self.hub.replace(Some(hub));
@@ -104,6 +112,33 @@ mod imp {
             while let Some(child) = obj.first_child() {
                 child.unparent();
             }
+        }
+    }
+
+    impl Stage {
+        /// The wedge set in use.
+        pub fn current(&self) -> Vec<Wedge> {
+            if self.family_mode.get() {
+                self.families.borrow().clone()
+            } else {
+                self.wedges.borrow().clone()
+            }
+        }
+
+        /// The set not in use.
+        pub fn other(&self) -> Vec<Wedge> {
+            if self.family_mode.get() {
+                self.wedges.borrow().clone()
+            } else {
+                self.families.borrow().clone()
+            }
+        }
+
+        /// Every wedge of both sets.
+        pub fn all(&self) -> Vec<Wedge> {
+            let mut v = self.families.borrow().clone();
+            v.extend(self.wedges.borrow().iter().cloned());
+            v
         }
     }
 
@@ -135,7 +170,7 @@ mod imp {
                 }
             }
             let ring = 2.0 * RING_R * s;
-            for wedge in self.wedges.borrow().iter() {
+            for wedge in self.all().iter().filter(|w| w.is_visible()) {
                 wedge.allocate(
                     ring as i32,
                     ring as i32,
@@ -239,7 +274,7 @@ impl Stage {
         if let Some(h) = imp.hub.borrow().as_ref() {
             h.set_scale(s);
         }
-        for w in imp.wedges.borrow().iter() {
+        for w in imp.all() {
             w.set_scale(s);
         }
         self.queue_resize();
@@ -264,7 +299,11 @@ impl Stage {
         imp.sectors
             .replace(sectors.iter().take(n).copied().collect());
         let s = imp.scale.get();
-        for (i, w) in imp.wedges.borrow().iter().enumerate() {
+        for w in imp.other().iter() {
+            w.set_visible(false);
+            w.set_notch(false);
+        }
+        for (i, w) in imp.current().iter().enumerate() {
             match sectors.get(i) {
                 Some(sec) if i < n => {
                     w.set_sector(*sec, s);
@@ -309,7 +348,19 @@ impl Stage {
 
     /// All wedge widgets, visible or not.
     pub fn wedges(&self) -> Vec<Wedge> {
-        self.imp().wedges.borrow().clone()
+        self.imp().current()
+    }
+
+    /// Both wedge sets, families first, for wiring signals once.
+    pub fn wedge_sets(&self) -> [Vec<Wedge>; 2] {
+        let imp = self.imp();
+        [imp.families.borrow().clone(), imp.wedges.borrow().clone()]
+    }
+
+    /// Switches between the family wedges (Idle) and the target wedges.
+    /// Call before `set_sectors`.
+    pub fn set_family_mode(&self, on: bool) {
+        self.imp().family_mode.set(on);
     }
 
     /// Number of wedges shown.
@@ -401,7 +452,7 @@ impl Stage {
             .map_or(fg, |sw| sw.border.color());
         let high_contrast = adw::StyleManager::default().is_high_contrast();
         imp.high_contrast.set(high_contrast);
-        for w in imp.wedges.borrow().iter() {
+        for w in imp.all() {
             w.set_palette(Palette {
                 fg,
                 surface,

@@ -15,6 +15,7 @@ impl Ring {
         } else {
             hub.remove_css_class("note")
         }
+        st.set_family_mode(phase == Phase::Idle);
         let wedges = st.wedges();
         clear(&st.top());
         clear(&st.bottom());
@@ -293,6 +294,8 @@ impl Ring {
             w.add_css_class("family");
             w.set_content(fam.label, "", Some(fam.icon), Some(n + 1));
             w.set_accessible_role_label(fam.action, &(n + 1).to_string());
+            // Said after the name, in place of the tooltip.
+            w.update_property(&[gtk::accessible::Property::Description(fam.label)]);
             w.set_tooltip_text(Some(&format!("{} · {}", fam.label, n + 1)));
         }
     }

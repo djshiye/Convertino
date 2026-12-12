@@ -90,6 +90,8 @@ struct State {
     hover_serial: u64,
     /// When the current files were dropped or pasted (for timing).
     loaded_at: Option<Instant>,
+    /// Waiting for the window to become active to announce the open.
+    pending_announce: Option<glib::SignalHandlerId>,
 }
 
 struct Inner {
@@ -287,7 +289,8 @@ impl Ring {
         i.stage.set_pointer(None);
         // Key numbers stay hidden until the keyboard is used (spec 4, 04).
         i.window.remove_css_class("keys");
-        if !files.is_empty() {
+        let with_files = !files.is_empty();
+        if with_files {
             self.load(files);
         } else if !self
             .phase_is(|p| matches!(p, Phase::Converting { .. } | Phase::Success | Phase::Error))
@@ -301,10 +304,10 @@ impl Ring {
         i.window.present();
         self.fade(1.0, 120, false);
         let st = self.phase();
-        if st == Phase::Idle {
-            self.announce(
+        // With files, the "loaded" announcement follows instead.
+        if st == Phase::Idle && !with_files {
+            self.announce_when_active(
                 "Convertino. Press Control V to paste a copied file, or Control O to choose one.",
-                false,
             );
         }
         self.focus_default();
@@ -393,6 +396,32 @@ impl Ring {
     fn set_phase(&self, phase: Phase) {
         self.0.state.borrow_mut().phase = Some(phase);
         self.render();
+    }
+
+    /// Announces once the window is active. Said earlier, while GNOME is
+    /// still mapping the window, Orca drops it (its object is not there yet).
+    fn announce_when_active(&self, msg: &'static str) {
+        let w = &self.0.window;
+        // A previous open that never became active leaves no stale handler.
+        if let Some(old) = self.0.state.borrow_mut().pending_announce.take() {
+            w.disconnect(old);
+        }
+        if w.is_active() {
+            self.announce(msg, false);
+            return;
+        }
+        let weak = self.weak();
+        let handler = w.connect_is_active_notify(move |w| {
+            let Some(i) = weak.upgrade() else { return };
+            if !w.is_active() {
+                return;
+            }
+            if let Some(h) = i.state.borrow_mut().pending_announce.take() {
+                w.disconnect(h);
+            }
+            Ring(i).announce(msg, false);
+        });
+        self.0.state.borrow_mut().pending_announce = Some(handler);
     }
 
     fn announce(&self, msg: &str, assertive: bool) {

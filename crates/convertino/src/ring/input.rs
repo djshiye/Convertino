@@ -11,8 +11,10 @@ impl Ring {
     pub(super) fn wire(&self) {
         let st = &self.0.stage;
         st.hub().connect_activate(self.with(|r| r.hub_activated()));
-        for (i, w) in st.wedges().iter().enumerate() {
-            w.connect_activate(self.with(move |r| r.wedge_activated(i)));
+        for set in st.wedge_sets() {
+            for (i, w) in set.iter().enumerate() {
+                w.connect_activate(self.with(move |r| r.wedge_activated(i)));
+            }
         }
 
         // Keyboard.
