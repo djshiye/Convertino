@@ -199,7 +199,11 @@ pub fn write(doc: &Document) -> String {
     for (n, note) in cx.0.iter().enumerate() {
         let mut inner = Vec::new();
         blocks(note, &mut inner, &mut Notes::default());
-        parts.push(prefix_lines(&inner.join("\n\n"), &format!("[^{}]: ", n + 1), "    "));
+        parts.push(prefix_lines(
+            &inner.join("\n\n"),
+            &format!("[^{}]: ", n + 1),
+            "    ",
+        ));
     }
     let mut s = parts.join("\n\n");
     s.push('\n');

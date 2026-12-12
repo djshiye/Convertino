@@ -317,7 +317,10 @@ fn footnotes_part(w: &mut W) -> Option<String> {
         let body = std::mem::replace(&mut w.out, outer);
         let body = if let Some(rest) = body.strip_prefix("<w:p><w:pPr>") {
             // Keep the paragraph's own properties; the number goes first.
-            format!("<w:p><w:pPr>{}", rest.replacen("</w:pPr>", &format!("</w:pPr>{REF}"), 1))
+            format!(
+                "<w:p><w:pPr>{}",
+                rest.replacen("</w:pPr>", &format!("</w:pPr>{REF}"), 1)
+            )
         } else if let Some(rest) = body.strip_prefix("<w:p>") {
             format!("<w:p>{REF}{rest}")
         } else {

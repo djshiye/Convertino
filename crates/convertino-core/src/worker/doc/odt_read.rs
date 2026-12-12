@@ -20,9 +20,16 @@ struct Look {
 /// Whether a font name is one for code.
 fn mono_font(name: &str) -> bool {
     let f = name.to_ascii_lowercase();
-    ["courier", "consolas", "mono", "menlo", "monaco", "source code"]
-        .iter()
-        .any(|m| f.contains(m))
+    [
+        "courier",
+        "consolas",
+        "mono",
+        "menlo",
+        "monaco",
+        "source code",
+    ]
+    .iter()
+    .any(|m| f.contains(m))
 }
 
 #[derive(Default)]
@@ -100,14 +107,14 @@ impl Reader {
             return;
         }
         match e.name.as_str() {
-"note" => {
+            "note" => {
                 self.b.begin(Kind::Note);
                 self.in_note += 1;
                 self.open.push("note");
             }
             "note-citation" => self.skip = 1,
-            "tracked-changes" | "annotation" | "sequence-decls" | "frame" | "forms"
-            | "scripts" | "font-face-decls" => self.skip = 1,
+            "tracked-changes" | "annotation" | "sequence-decls" | "frame" | "forms" | "scripts"
+            | "font-face-decls" => self.skip = 1,
             "h" => {
                 let level = e
                     .attr("outline-level")
@@ -294,7 +301,7 @@ impl Reader {
         match name {
             "style" => self.style = None,
             "list-style" => self.list_style = None,
-"h" | "p" | "note" | "list" | "list-item" | "list-header" | "table" | "table-row"
+            "h" | "p" | "note" | "list" | "list-item" | "list-header" | "table" | "table-row"
             | "table-cell" | "span" | "a" => {
                 let Some(kind) = self.open.pop() else {
                     return;

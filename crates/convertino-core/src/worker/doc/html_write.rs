@@ -46,7 +46,9 @@ fn inlines<'a>(items: &'a [Inline], out: &mut String, cx: &mut Notes<'a>) {
             Inline::Note(b) => {
                 cx.0.push(b);
                 let n = cx.0.len();
-                out.push_str(&format!("<sup><a href=\"#fn{n}\" id=\"fnref{n}\">{n}</a></sup>"));
+                out.push_str(&format!(
+                    "<sup><a href=\"#fn{n}\" id=\"fnref{n}\">{n}</a></sup>"
+                ));
             }
         }
     }

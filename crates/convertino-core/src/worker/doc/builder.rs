@@ -107,17 +107,15 @@ fn usual_aligns(rows: &[Vec<Align>]) -> Vec<Align> {
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut out: Vec<Align> = (0..width)
         .map(|c| {
-            let mut count = [0usize; 4];
-            for a in rows.iter().filter_map(|r| r.get(c)) {
-                count[*a as usize] += 1;
-            }
-            let mut best = Align::Default;
+            let count = |a: Align| rows.iter().filter(|r| r.get(c) == Some(&a)).count();
+            let mut best = (Align::Default, count(Align::Default));
             for a in [Align::Left, Align::Center, Align::Right] {
-                if count[a as usize] > 0 && count[a as usize] >= count[best as usize] {
-                    best = a;
+                let n = count(a);
+                if n > 0 && n >= best.1 {
+                    best = (a, n);
                 }
             }
-            best
+            best.0
         })
         .collect();
     while out.last() == Some(&Align::Default) {
@@ -246,7 +244,10 @@ impl Builder {
             Kind::Table => {
                 let mut rows: Vec<Vec<Inlines>> = f.rows;
                 let aligns = std::mem::take(&mut f.row_aligns);
-                let align = f.table_align.take().unwrap_or_else(|| usual_aligns(&aligns));
+                let align = f
+                    .table_align
+                    .take()
+                    .unwrap_or_else(|| usual_aligns(&aligns));
                 rows.retain(|r| !r.is_empty());
                 if !rows.is_empty() {
                     let header = rows.remove(0);
@@ -372,8 +373,10 @@ impl Builder {
     /// notes, beyond [`MAX_NOTES`] and where no text can go.
     pub fn note(&mut self, blocks: Vec<Block>) {
         let top = self.top();
-        if matches!(top.kind, Kind::Table | Kind::Row | Kind::List(_) | Kind::CodeBlock)
-            || self.stack.iter().any(|x| x.kind == Kind::Note)
+        if matches!(
+            top.kind,
+            Kind::Table | Kind::Row | Kind::List(_) | Kind::CodeBlock
+        ) || self.stack.iter().any(|x| x.kind == Kind::Note)
         {
             return;
         }
