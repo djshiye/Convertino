@@ -73,7 +73,7 @@ pub fn run(ring: Ring, app: adw::Application) {
             ring.debug_convert(out);
             for _ in 0..300 {
                 pause(100).await;
-                if !ring.debug_is_busy() {
+                if !ring.is_busy() {
                     break;
                 }
             }

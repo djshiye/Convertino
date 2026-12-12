@@ -5,6 +5,7 @@ mod hub;
 mod model;
 mod portal;
 mod prefs;
+mod resident;
 mod ring;
 #[cfg(feature = "screenshots")]
 mod screenshots;
@@ -68,6 +69,17 @@ fn main() -> glib::ExitCode {
         }
         _ => {}
     }
+    // The login autostart, and the state after five idle minutes: stay
+    // resident without GTK (spec 12).
+    if resident::is_service(&args) {
+        return resident::run(APP_ID);
+    }
+    // A launch handed over by the light resident brings its token along.
+    let env_token: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
+        std::env::var("XDG_ACTIVATION_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty()),
+    ));
 
     let app = adw::Application::builder()
         .application_id(APP_ID)
@@ -101,9 +113,24 @@ fn main() -> glib::ExitCode {
             }
             Engine::clean_stale(&settings::downloads());
             // Stay resident with the window hidden, so the next open is
-            // instant. This also holds for `--gapplication-service`, the
-            // autostart at login, which shows no window at all.
+            // instant. After five unused minutes the app goes light.
             std::mem::forget(app.hold());
+            let drop = resident::IdleDrop::new(app.upcast_ref(), {
+                let ring = ring.clone();
+                move || ring.borrow().as_ref().is_some_and(ring::Ring::is_busy)
+            });
+            app.connect_window_added({
+                let drop = drop.clone();
+                move |_, w| {
+                    let drop = drop.clone();
+                    w.connect_visible_notify(move |_| drop.poke());
+                }
+            });
+            app.connect_window_removed({
+                let drop = drop.clone();
+                move |_, _| drop.poke()
+            });
+            drop.poke();
 
             // "Open the ring now" in Preferences.
             prefs::set_open_ring({
@@ -166,6 +193,16 @@ fn main() -> glib::ExitCode {
     });
 
     app.connect_command_line(move |app, cmd| {
+        // A second autostart while this one runs: nothing to do.
+        let args = cmd.arguments();
+        if args.len() > 1
+            && args
+                .iter()
+                .skip(1)
+                .all(|a| a.to_str() == Some(resident::SERVICE_FLAG))
+        {
+            return glib::ExitCode::SUCCESS;
+        }
         let mut toggle = false;
         let mut files = Vec::new();
         for a in cmd.arguments().iter().skip(1) {
@@ -192,7 +229,8 @@ fn main() -> glib::ExitCode {
         }
         // GNOME hands the activation token of a custom shortcut or of a
         // launcher to the command, so the ring can map focused.
-        let token = activation_token(cmd.platform_data().as_ref());
+        let token = resident::token_of(cmd.platform_data().as_ref())
+            .or_else(|| env_token.borrow_mut().take());
         match launch(toggle, !files.is_empty()) {
             Launch::Home => home(app),
             Launch::Toggle => match token.as_deref() {
@@ -243,16 +281,6 @@ fn launch(toggle: bool, has_files: bool) -> Launch {
     }
 }
 
-/// The XDG activation token (or the older startup ID) in a launch's
-/// platform data.
-fn activation_token(platform_data: Option<&glib::Variant>) -> Option<String> {
-    let dict = glib::VariantDict::new(platform_data);
-    ["activation-token", "desktop-startup-id"]
-        .into_iter()
-        .find_map(|key| dict.lookup::<String>(key).ok().flatten())
-        .filter(|t| !t.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,18 +300,5 @@ mod tests {
         assert_eq!(launch(true, false), Launch::Toggle);
         assert_eq!(launch(true, true), Launch::Open);
         assert_eq!(launch(false, true), Launch::Open);
-    }
-
-    #[test]
-    fn token_comes_from_platform_data() {
-        assert_eq!(activation_token(None), None);
-        let d = glib::VariantDict::new(None);
-        d.insert("desktop-startup-id", "old");
-        assert_eq!(activation_token(Some(&d.end())).as_deref(), Some("old"));
-        d.insert("activation-token", "new");
-        assert_eq!(activation_token(Some(&d.end())).as_deref(), Some("new"));
-        let e = glib::VariantDict::new(None);
-        e.insert("activation-token", "");
-        assert_eq!(activation_token(Some(&e.end())), None);
     }
 }

@@ -196,8 +196,8 @@ impl Ring {
         }
     }
 
-    #[cfg(feature = "screenshots")]
-    pub fn debug_is_busy(&self) -> bool {
+    /// True while a conversion runs.
+    pub fn is_busy(&self) -> bool {
         self.phase_is(|p| matches!(p, Phase::Converting { .. }))
     }
 

@@ -70,7 +70,7 @@ pub const DOCUMENTS: &[Slot] = &[
     slot(Format::Html, 45.0, 2, "Web page"),
     slot(Format::Markdown, 90.0, 3, "Plain text"),
     slot(Format::Pdf, 180.0, 4, "Share, print"),
-    slot(Format::Odt, 270.0, 5, "LibreOffice"),
+    slot(Format::Odt, 270.0, 5, "Open standard"),
 ];
 
 /// PDF input (spec 9.4). Slot 3 is PDF itself, so it is always a notch.
@@ -86,7 +86,7 @@ pub const SHEETS: &[Slot] = &[
     slot(Format::Xlsx, 0.0, 1, "Excel"),
     slot(Format::Csv, 90.0, 2, "Plain data"),
     slot(Format::Pdf, 180.0, 3, "Print"),
-    slot(Format::Ods, 270.0, 4, "LibreOffice"),
+    slot(Format::Ods, 270.0, 4, "Open standard"),
 ];
 
 /// The slot map for an input format.
