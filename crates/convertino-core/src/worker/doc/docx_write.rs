@@ -1,10 +1,20 @@
 //! The document model as a minimal, valid DOCX package.
 
-use super::model::{Block, Document, Inline, Inlines, safe_url, table_width, xml_escape};
+use super::model::{
+    Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, table_width, xml_escape,
+};
+use super::picture::{Media, fit_size, pixel_size};
 use super::pkg::Pkg;
 use crate::protocol::WorkerError;
 
 const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+
+const DOC_NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"";
+
+/// Text width of the page in points (6 inches) and the tallest picture.
+const MAX_W_PT: f32 = 432.0;
+const MAX_H_PT: f32 = 648.0;
+const EMU_PER_PT: f32 = 12700.0;
 
 const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>"#;
@@ -92,6 +102,9 @@ struct W {
     out: String,
     links: Vec<String>,
     ordered_lists: usize,
+    media: Media,
+    /// Pictures written, for unique drawing ids.
+    drawings: usize,
 }
 
 impl W {
@@ -186,11 +199,41 @@ impl W {
                 Block::Table { header, rows, .. } => self.table(header, rows),
                 Block::Rule => self.out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"999999\"/></w:pBdr></w:pPr></w:p>"),
                 Block::Image(p) => {
-                    let items = [Inline::Text(p.alt.clone())];
-                    self.para(&ind, &items, Fmt { italic: true, ..Fmt::default() });
+                    if !self.picture(p, &ind, indent) {
+                        let items = [Inline::Text(p.alt.clone())];
+                        self.para(&ind, &items, Fmt { italic: true, ..Fmt::default() });
+                    }
                 }
             }
         }
+    }
+
+    /// Writes a picture as an inline drawing; false when it has no usable
+    /// bytes.
+    fn picture(&mut self, p: &Picture, ppr: &str, indent: usize) -> bool {
+        let Some((kind, data)) = &p.data else {
+            return false;
+        };
+        let Some(px) = pixel_size(*kind, data) else {
+            return false;
+        };
+        let max_w = (MAX_W_PT - 36.0 * indent as f32).max(72.0);
+        let (w, h) = fit_size(p.size_pt, px, max_w, MAX_H_PT);
+        let (cx, cy) = ((w * EMU_PER_PT) as u64, (h * EMU_PER_PT) as u64);
+        let n = self.media.add(*kind, data);
+        self.drawings += 1;
+        let (id, alt) = (self.drawings, xml_escape(&p.alt));
+        let file = Media::name(n, *kind);
+        let rid = format!("rIdImg{n}");
+        let ppr = if ppr.is_empty() {
+            String::new()
+        } else {
+            format!("<w:pPr>{ppr}</w:pPr>")
+        };
+        self.out.push_str(&format!(
+            "<w:p>{ppr}<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"{alt}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"{file}\" descr=\"{alt}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+        ));
+        true
     }
 
     fn quote(&mut self, bs: &[Block], indent: usize) {
@@ -284,9 +327,12 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
     for (n, url) in w.links.iter().enumerate() {
         rels.push_str(&format!("<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", n + 3, xml_escape(url)));
     }
+    for (n, kind, _) in w.media.files() {
+        rels.push_str(&format!("<Relationship Id=\"rIdImg{n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{}\"/>", Media::name(n, kind)));
+    }
     rels.push_str("</Relationships>");
     let document = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document {NS}><w:body>{}<w:p/><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document {DOC_NS}><w:body>{}<w:p/><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
         w.out
     );
     let core = format!(
@@ -294,12 +340,32 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
         xml_escape(&doc.title)
     );
     let mut pkg = Pkg::new();
-    pkg.add("[Content_Types].xml", CONTENT_TYPES)?;
+    let mut types = CONTENT_TYPES.to_owned();
+    let defaults: String = [PictureKind::Png, PictureKind::Jpeg, PictureKind::Gif]
+        .into_iter()
+        .filter(|k| w.media.has(*k))
+        .map(|k| {
+            format!(
+                "<Default Extension=\"{}\" ContentType=\"{}\"/>",
+                k.extension(),
+                k.mime()
+            )
+        })
+        .collect();
+    types = types.replacen(
+        "<Default Extension=\"xml\"",
+        &format!("{defaults}<Default Extension=\"xml\""),
+        1,
+    );
+    pkg.add("[Content_Types].xml", &types)?;
     pkg.add("_rels/.rels", ROOT_RELS)?;
     pkg.add("word/document.xml", &document)?;
     pkg.add("word/_rels/document.xml.rels", &rels)?;
     pkg.add("word/styles.xml", &styles())?;
     pkg.add("word/numbering.xml", &numbering(w.ordered_lists))?;
     pkg.add("docProps/core.xml", &core)?;
+    for (n, kind, bytes) in w.media.files() {
+        pkg.add_bytes(&format!("word/media/{}", Media::name(n, kind)), bytes)?;
+    }
     pkg.finish()
 }

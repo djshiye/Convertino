@@ -26,6 +26,14 @@ pub enum Op {
         fill: Option<[f32; 3]>,
         stroke: Option<([f32; 3], f32)>,
     },
+    /// Picture number `id` of the document, scaled to `w` by `h`.
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        id: usize,
+    },
     /// A clickable area opening link number `link`.
     Link {
         x: f32,

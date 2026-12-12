@@ -1,6 +1,7 @@
 //! The document model as a standalone HTML5 page.
 
 use super::model::{Block, Document, Inline, Inlines, safe_url, xml_escape};
+use super::picture::base64_encode;
 
 const STYLE: &str = "body{font-family:system-ui,sans-serif;line-height:1.55;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#222}\
 h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.6em 0 .5em}\
@@ -8,7 +9,7 @@ pre,code{font-family:ui-monospace,monospace;background:#f3f3f3}\
 pre{padding:.8rem;overflow:auto;border-radius:6px}code{padding:.1em .3em;border-radius:4px}pre code{padding:0;background:none}\
 blockquote{margin:1em 0;padding:.1em 1em;border-left:4px solid #ccc;color:#555}\
 table{border-collapse:collapse;margin:1em 0}th,td{border:1px solid #ccc;padding:.35em .7em;text-align:left}th{background:#f3f3f3}\
-a{color:#1c5fb5}hr{border:0;border-top:1px solid #ccc;margin:2em 0}";
+img{max-width:100%;height:auto}a{color:#1c5fb5}hr{border:0;border-top:1px solid #ccc;margin:2em 0}";
 
 fn inlines(items: &[Inline], out: &mut String) {
     for i in items {
@@ -95,7 +96,15 @@ fn blocks(bs: &[Block], out: &mut String) {
                 out.push_str("</tbody>\n</table>\n");
             }
             Block::Rule => out.push_str("<hr>\n"),
-            Block::Image(p) => out.push_str(&format!("<p><em>{}</em></p>\n", xml_escape(&p.alt))),
+            Block::Image(p) => match &p.data {
+                Some((kind, data)) => out.push_str(&format!(
+                    "<p><img src=\"data:{};base64,{}\" alt=\"{}\"></p>\n",
+                    kind.mime(),
+                    base64_encode(data),
+                    xml_escape(&p.alt)
+                )),
+                None => out.push_str(&format!("<p><em>{}</em></p>\n", xml_escape(&p.alt))),
+            },
         }
     }
 }

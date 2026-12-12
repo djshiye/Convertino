@@ -1,6 +1,6 @@
 //! Writing laid-out pages as a PDF with embedded, subsetted fonts.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 
 use flate2::Compression;
@@ -10,6 +10,7 @@ use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use subsetter::GlyphRemapper;
 
 use super::fonts::{FontFile, FontSet};
+use super::image::{PdfImage, Samples};
 use super::page::{BLACK, LINK_RGB, Op, Page};
 use super::text::{Glyph, NO_LINK};
 use crate::protocol::WorkerError;
@@ -22,7 +23,7 @@ struct Used<'a> {
     unicode: BTreeMap<u16, [char; 3]>,
 }
 
-fn deflate(data: &[u8]) -> Vec<u8> {
+pub(super) fn deflate(data: &[u8]) -> Vec<u8> {
     let mut e = ZlibEncoder::new(Vec::new(), Compression::fast());
     let _ = e.write_all(data);
     e.finish().unwrap_or_default()
@@ -111,6 +112,13 @@ impl<'a> Writer<'a> {
                     c.restore_state();
                 }
                 Op::Text { x, y, glyphs } => self.text(&mut c, page.h, *x, *y, glyphs),
+                Op::Image { x, y, w, h, id } => {
+                    let (x, w, h) = (fin(*x), fin(*w), fin(*h));
+                    c.save_state();
+                    c.transform([w, 0.0, 0.0, h, x, fin(page.h - y - h)]);
+                    c.x_object(Name(format!("Im{id}").as_bytes()));
+                    c.restore_state();
+                }
                 Op::Link { .. } => {}
             }
         }
@@ -202,6 +210,7 @@ pub fn write(
     links: &[String],
     set: &FontSet,
     title: &str,
+    images: &[PdfImage],
 ) -> Result<Vec<u8>, WorkerError> {
     let mut w = Writer {
         used: BTreeMap::new(),
@@ -220,6 +229,21 @@ pub fn write(
     for (idx, used) in &w.used {
         let r = embed_font(&mut pdf, &mut alloc, *idx, used, set)?;
         font_refs.insert(*idx, r);
+    }
+
+    let mut image_refs: HashMap<usize, Ref> = HashMap::new();
+    let used_images: BTreeSet<usize> = pages
+        .iter()
+        .flat_map(|p| p.ops.iter())
+        .filter_map(|op| match op {
+            Op::Image { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    for id in used_images {
+        if let Some(img) = images.get(id) {
+            image_refs.insert(id, embed_image(&mut pdf, &mut alloc, img));
+        }
     }
 
     let page_refs: Vec<Ref> = pages.iter().map(|_| alloc()).collect();
@@ -271,11 +295,68 @@ pub fn write(
             fonts.pair(Name(format!("F{idx}").as_bytes()), *r);
         }
         fonts.finish();
+        let on_page: BTreeSet<usize> = page
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Image { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if !on_page.is_empty() {
+            let mut xo = res.x_objects();
+            for id in on_page {
+                if let Some(r) = image_refs.get(&id) {
+                    xo.pair(Name(format!("Im{id}").as_bytes()), *r);
+                }
+            }
+            xo.finish();
+        }
         res.finish();
         p.finish();
         pdf.stream(content, stream).filter(Filter::FlateDecode);
     }
     Ok(pdf.finish())
+}
+
+/// Writes a picture (and its soft mask) as image XObjects.
+fn embed_image(pdf: &mut Pdf, alloc: &mut impl FnMut() -> Ref, img: &PdfImage) -> Ref {
+    let id = alloc();
+    let (w, h) = (img.w as i32, img.h as i32);
+    match &img.samples {
+        Samples::Jpeg { bytes, gray } => {
+            let mut x = pdf.image_xobject(id, bytes);
+            x.width(w).height(h);
+            x.filter(Filter::DctDecode);
+            if *gray {
+                x.color_space().device_gray();
+            } else {
+                x.color_space().device_rgb();
+            }
+            x.bits_per_component(8);
+        }
+        Samples::Flate { rgb, alpha } => {
+            let mask = alpha.as_ref().map(|a| {
+                let m = alloc();
+                let mut x = pdf.image_xobject(m, a);
+                x.width(w).height(h);
+                x.filter(Filter::FlateDecode);
+                x.color_space().device_gray();
+                x.bits_per_component(8);
+                x.finish();
+                m
+            });
+            let mut x = pdf.image_xobject(id, rgb);
+            x.width(w).height(h);
+            x.filter(Filter::FlateDecode);
+            x.color_space().device_rgb();
+            x.bits_per_component(8);
+            if let Some(m) = mask {
+                x.s_mask(m);
+            }
+        }
+    }
+    id
 }
 
 fn embed_font(

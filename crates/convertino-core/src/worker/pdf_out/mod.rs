@@ -7,6 +7,7 @@
 
 mod emit;
 mod fonts;
+mod image;
 mod info;
 mod layout;
 mod page;
@@ -77,6 +78,7 @@ pub fn render_with(doc: &Document, dirs: &[&str]) -> Result<Vec<u8>, WorkerError
         return Err(WorkerError::TooLarge);
     }
     let links = std::mem::take(&mut lay.links);
+    let images = std::mem::take(&mut lay.images);
     let pages = lay.finish();
-    emit::write(&pages, &links, &set, &doc.title)
+    emit::write(&pages, &links, &set, &doc.title, &images.list)
 }

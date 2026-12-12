@@ -1,14 +1,20 @@
 //! The document model as a minimal, valid ODT package.
 
 use super::model::{
-    Block, Document, Inline, Inlines, safe_url, table_width, xml_clean, xml_escape,
+    Block, Document, Inline, Inlines, Picture, safe_url, table_width, xml_clean, xml_escape,
 };
+use super::picture::{Media, fit_size, pixel_size};
 use super::pkg::Pkg;
 use crate::protocol::WorkerError;
 
+/// Text width of the page (16.6 cm) and the tallest picture, in points.
+const MAX_W_PT: f32 = 470.0;
+const MAX_H_PT: f32 = 720.0;
+const CM_PER_PT: f32 = 2.54 / 72.0;
+
 const MIMETYPE: &str = "application/vnd.oasis.opendocument.text";
 
-const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"";
+const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\"";
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
@@ -147,6 +153,7 @@ fn inlines(items: &[Inline], bits: u8, out: &mut String) {
 struct W {
     out: String,
     tables: usize,
+    media: Media,
 }
 
 impl W {
@@ -192,9 +199,38 @@ impl W {
                 Block::Rule => self
                     .out
                     .push_str("<text:p text:style-name=\"Horizontal_20_Line\"/>"),
-                Block::Image(p) => self.para(para_style, &[Inline::Text(p.alt.clone())], 2),
+                Block::Image(p) => {
+                    if !self.picture(p, para_style) {
+                        self.para(para_style, &[Inline::Text(p.alt.clone())], 2);
+                    }
+                }
             }
         }
+    }
+
+    /// Writes a picture in its own paragraph; false when it has no usable
+    /// bytes.
+    fn picture(&mut self, p: &Picture, style: &str) -> bool {
+        let Some((kind, data)) = &p.data else {
+            return false;
+        };
+        let Some(px) = pixel_size(*kind, data) else {
+            return false;
+        };
+        let (w, h) = fit_size(p.size_pt, px, MAX_W_PT, MAX_H_PT);
+        let n = self.media.add(*kind, data);
+        let name = Media::name(n, *kind);
+        let title = if p.alt.is_empty() {
+            String::new()
+        } else {
+            format!("<svg:title>{}</svg:title>", xml_escape(&p.alt))
+        };
+        self.out.push_str(&format!(
+            "<text:p text:style-name=\"{style}\"><draw:frame draw:name=\"Picture {n}\" text:anchor-type=\"as-char\" svg:width=\"{:.3}cm\" svg:height=\"{:.3}cm\"><draw:image xlink:href=\"Pictures/{name}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>{title}</draw:frame></text:p>",
+            w * CM_PER_PT,
+            h * CM_PER_PT
+        ));
+        true
     }
 
     fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>]) {
@@ -236,6 +272,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
     let mut w = W {
         out: String::new(),
         tables: 0,
+        media: Media::default(),
     };
     w.blocks(&doc.blocks, false);
     let content = format!(
@@ -249,9 +286,29 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
     );
     let mut pkg = Pkg::new();
     pkg.add_stored("mimetype", MIMETYPE)?;
-    pkg.add("META-INF/manifest.xml", MANIFEST)?;
+    let mut manifest = MANIFEST.to_owned();
+    let entries: String = w
+        .media
+        .files()
+        .map(|(n, k, _)| {
+            format!(
+                "<manifest:file-entry manifest:full-path=\"Pictures/{}\" manifest:media-type=\"{}\"/>",
+                Media::name(n, k),
+                k.mime()
+            )
+        })
+        .collect();
+    manifest = manifest.replacen(
+        "</manifest:manifest>",
+        &format!("{entries}</manifest:manifest>"),
+        1,
+    );
+    pkg.add("META-INF/manifest.xml", &manifest)?;
     pkg.add("content.xml", &content)?;
     pkg.add("styles.xml", &styles())?;
     pkg.add("meta.xml", &meta)?;
+    for (n, kind, bytes) in w.media.files() {
+        pkg.add_bytes(&format!("Pictures/{}", Media::name(n, kind)), bytes)?;
+    }
     pkg.finish()
 }

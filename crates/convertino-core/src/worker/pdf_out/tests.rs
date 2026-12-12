@@ -7,7 +7,7 @@ use super::text::{Glyph, NO_LINK, break_lines, min_width, natural_width};
 use super::{layout, render, render_with};
 use crate::format::Format;
 use crate::protocol::WorkerError;
-use crate::worker::doc::{Block, Document, Inline, read, table_document};
+use crate::worker::doc::{Block, Document, Inline, Picture, read, table_document};
 
 fn glyph(adv: f32, brk: bool, space: bool) -> Glyph {
     Glyph {
@@ -368,5 +368,124 @@ fn write_samples() {
                 .arg(dir.join(name))
                 .status();
         }
+    }
+}
+
+// ---- pictures ----
+
+fn png_bytes(w: u32, h: u32, alpha: bool) -> Vec<u8> {
+    let img = ::image::RgbaImage::from_fn(w, h, |x, y| {
+        ::image::Rgba([
+            (x * 3) as u8,
+            (y * 3) as u8,
+            150,
+            if alpha && x < 5 { 30 } else { 255 },
+        ])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::from(img)
+        .write_to(&mut out, ::image::ImageFormat::Png)
+        .unwrap_or_default();
+    out.into_inner()
+}
+
+fn jpeg_bytes(w: u32, h: u32) -> Vec<u8> {
+    let img = ::image::RgbImage::from_fn(w, h, |x, y| {
+        ::image::Rgb([(x * 3) as u8, 80, (y * 3) as u8])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::from(img)
+        .write_to(&mut out, ::image::ImageFormat::Jpeg)
+        .unwrap_or_default();
+    out.into_inner()
+}
+
+fn count(pdf: &[u8], needle: &str) -> usize {
+    String::from_utf8_lossy(pdf).matches(needle).count()
+}
+
+fn doc_of(pics: Vec<Picture>) -> Document {
+    let mut blocks = vec![Block::Paragraph(vec![Inline::Text("Intro".into())])];
+    blocks.extend(pics.into_iter().map(Block::Image));
+    Document {
+        title: "Pics".into(),
+        blocks,
+    }
+}
+
+#[test]
+fn every_picture_is_one_image_object() {
+    let shared = Picture::with_data("shared", png_bytes(40, 30, false), None);
+    let doc = doc_of(vec![
+        shared.clone(),
+        Picture::with_data("photo", jpeg_bytes(64, 48), Some((200.0, 150.0))),
+        Picture::with_data("other", png_bytes(20, 20, false), None),
+        // The same bytes again are written once.
+        shared,
+    ]);
+    let Some(pdf) = pdf_of(&doc) else { return };
+    assert_eq!(count(&pdf, "/Subtype /Image"), 3);
+    assert_eq!(count(&pdf, "/DCTDecode"), 1);
+}
+
+#[test]
+fn transparent_pictures_get_a_soft_mask() {
+    let doc = doc_of(vec![Picture::with_data("t", png_bytes(30, 30, true), None)]);
+    let Some(pdf) = pdf_of(&doc) else { return };
+    assert_eq!(count(&pdf, "/Subtype /Image"), 2);
+    assert_eq!(count(&pdf, "/SMask"), 1);
+}
+
+#[test]
+fn pictures_are_scaled_to_the_column_and_the_page() {
+    let doc = doc_of(vec![
+        // 2000 x 1000 px is far wider than the column.
+        Picture::with_data("wide", png_bytes(2000, 1000, false), None),
+        // Asks for a size taller than a page.
+        Picture::with_data("tall", png_bytes(10, 10, false), Some((300.0, 3000.0))),
+    ]);
+    let Some(pdf) = pdf_of(&doc) else { return };
+    assert_eq!(count(&pdf, "/Subtype /Image"), 2);
+    assert!(page_count(&pdf) >= 2);
+    // Every image is drawn inside the page.
+    let s = String::from_utf8_lossy(&pdf);
+    assert!(!s.contains("NaN"));
+}
+
+#[test]
+fn undecodable_pictures_print_their_description() {
+    let mut huge = png_bytes(4, 4, false);
+    huge[16..20].copy_from_slice(&100_000u32.to_be_bytes());
+    huge[20..24].copy_from_slice(&100_000u32.to_be_bytes());
+    let whole = png_bytes(80, 80, false);
+    let cut = whole.get(..whole.len() / 2).unwrap_or_default().to_vec();
+    let doc = doc_of(vec![
+        Picture::with_data("Huge picture", huge, None),
+        Picture::with_data("Cut picture", cut, None),
+        Picture::alt_only("Only words"),
+    ]);
+    let Some(pdf) = pdf_of(&doc) else { return };
+    assert_eq!(count(&pdf, "/Subtype /Image"), 0);
+    assert_text_extracts(&pdf, &["Huge picture", "Cut picture", "Only words"]);
+}
+
+#[test]
+fn pictures_render_where_expected() {
+    let doc = doc_of(vec![Picture::with_data(
+        "red card",
+        jpeg_bytes(120, 80),
+        None,
+    )]);
+    let Some(pdf) = pdf_of(&doc) else { return };
+    assert_renders(&pdf, "Intro");
+    let dir = tempfile::tempdir().unwrap_or_else(|_| std::process::abort());
+    let f = dir.path().join("t.pdf");
+    let _ = std::fs::write(&f, &pdf);
+    let list = Command::new("pdfimages").arg("-list").arg(&f).output();
+    if let Ok(o) = list {
+        let t = String::from_utf8_lossy(&o.stdout);
+        // Header, rule and exactly one image row.
+        assert_eq!(t.lines().count(), 3, "{t}");
+        assert!(t.contains("120") && t.contains("80"), "{t}");
     }
 }

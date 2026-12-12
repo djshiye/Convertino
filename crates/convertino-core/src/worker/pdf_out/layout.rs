@@ -1,5 +1,6 @@
 //! Flowing blocks onto pages.
 
+use super::image::ImageStore;
 use super::page::{MARGIN, Op, Page};
 use super::text::{Glyph, Line, NO_LINK, Para, Shaper, Span, break_lines};
 use crate::worker::doc::{Block, Inline, safe_url};
@@ -62,6 +63,7 @@ pub struct Layouter<'s, 'f> {
     decors: Vec<Decor>,
     marker: Option<(Vec<Glyph>, f32)>,
     pub stop: Option<Stop>,
+    pub images: ImageStore,
 }
 
 /// Inlines as spans, links registered in `links`.
@@ -125,6 +127,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
             decors: Vec::new(),
             marker: None,
             stop: None,
+            images: ImageStore::default(),
         }
     }
 
@@ -277,23 +280,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 self.paragraph(&para, ctx, BODY, 1.4, false);
                 self.gap(6.0);
             }
-            Block::Image(p) => {
-                let text = if p.alt.trim().is_empty() {
-                    "[image]"
-                } else {
-                    p.alt.as_str()
-                };
-                let spans = vec![Span {
-                    text: text.to_owned(),
-                    bold: false,
-                    italic: true,
-                    mono: false,
-                    link: NO_LINK,
-                }];
-                let para = self.shaper.shape(&spans, BODY);
-                self.paragraph(&para, ctx, BODY, 1.4, false);
-                self.gap(6.0);
-            }
+            Block::Image(p) => self.picture_block(p, ctx),
             Block::List { ordered, items } => self.list(*ordered, items, ctx, depth),
             Block::Quote(inner) => {
                 self.flush_gap();
