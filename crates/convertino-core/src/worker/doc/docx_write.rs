@@ -139,6 +139,7 @@ impl W {
                 Inline::Emph(c) => self.inlines(c, Fmt { italic: true, ..f }),
                 Inline::Code(t) => self.run(t, Fmt { code: true, ..f }),
                 Inline::LineBreak => self.out.push_str("<w:r><w:br/></w:r>"),
+                Inline::Note(_) => {}
                 Inline::Link { text, url } => match safe_url(url) {
                     Some(u) => {
                         self.links.push(u.to_owned());
@@ -182,10 +183,10 @@ impl W {
                     self.para(&format!("<w:pStyle w:val=\"Code\"/>{ind}"), &items, Fmt::default());
                 }
                 Block::Quote(c) => self.quote(c, indent),
-                Block::Table { header, rows } => self.table(header, rows),
+                Block::Table { header, rows, .. } => self.table(header, rows),
                 Block::Rule => self.out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"999999\"/></w:pBdr></w:pPr></w:p>"),
-                Block::Image(alt) => {
-                    let items = [Inline::Text(alt.clone())];
+                Block::Image(p) => {
+                    let items = [Inline::Text(p.alt.clone())];
                     self.para(&ind, &items, Fmt { italic: true, ..Fmt::default() });
                 }
             }

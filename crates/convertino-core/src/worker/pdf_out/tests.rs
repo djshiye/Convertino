@@ -262,6 +262,7 @@ fn odd_text_never_panics() {
             Block::Table {
                 header: vec![],
                 rows: vec![vec![], vec![vec![Inline::Text(t.into())]]],
+                align: vec![],
             },
             Block::List {
                 ordered: true,

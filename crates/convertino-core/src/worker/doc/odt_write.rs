@@ -128,6 +128,7 @@ fn inlines(items: &[Inline], bits: u8, out: &mut String) {
             Inline::Emph(c) => inlines(c, bits | 2, out),
             Inline::Code(t) => span(bits | 4, out, &mut |o| text(t, o)),
             Inline::LineBreak => out.push_str("<text:line-break/>"),
+            Inline::Note(_) => {}
             Inline::Link { text: t, url } => match safe_url(url) {
                 Some(u) => {
                     out.push_str(&format!(
@@ -187,11 +188,11 @@ impl W {
                     self.para("Preformatted_20_Text", &[Inline::Text(t.clone())], 0);
                 }
                 Block::Quote(c) => self.blocks(c, true),
-                Block::Table { header, rows } => self.table(header, rows),
+                Block::Table { header, rows, .. } => self.table(header, rows),
                 Block::Rule => self
                     .out
                     .push_str("<text:p text:style-name=\"Horizontal_20_Line\"/>"),
-                Block::Image(alt) => self.para(para_style, &[Inline::Text(alt.clone())], 2),
+                Block::Image(p) => self.para(para_style, &[Inline::Text(p.alt.clone())], 2),
             }
         }
     }

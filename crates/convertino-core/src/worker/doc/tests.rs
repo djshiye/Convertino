@@ -64,7 +64,7 @@ fn markdown_is_understood() {
     };
     assert_eq!(items.len(), 2);
     assert!(matches!(items[1][1], Block::List { ordered: true, .. }));
-    let Block::Table { header, rows } = &d.blocks[5] else {
+    let Block::Table { header, rows, .. } = &d.blocks[5] else {
         panic!()
     };
     assert_eq!((header.len(), rows.len()), (2, 1));

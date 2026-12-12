@@ -64,6 +64,7 @@ fn inlines(items: &[Inline]) -> String {
                 None => s.push_str(&inlines(text)),
             },
             Inline::LineBreak => s.push_str("  \n"),
+            Inline::Note(_) => {}
         }
     }
     s
@@ -153,7 +154,7 @@ fn block(b: &Block) -> String {
             blocks(c, &mut inner);
             prefix_lines(&inner.join("\n\n"), "> ", "> ")
         }
-        Block::Table { header, rows } => {
+        Block::Table { header, rows, .. } => {
             let width = super::model::table_width(header, rows).max(1);
             let line = |r: &[Inlines]| {
                 let mut cells: Vec<String> = r.iter().map(cell).collect();
@@ -168,7 +169,7 @@ fn block(b: &Block) -> String {
             out.join("\n")
         }
         Block::Rule => "---".to_owned(),
-        Block::Image(alt) => format!("*{}*", escape(alt)),
+        Block::Image(p) => format!("*{}*", escape(&p.alt)),
     }
 }
 

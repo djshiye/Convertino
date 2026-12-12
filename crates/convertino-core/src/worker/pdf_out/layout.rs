@@ -82,6 +82,7 @@ fn walk(items: &[Inline], look: Look, links: &mut Vec<String>, out: &mut Vec<Spa
             Inline::Text(t) => push(t, look),
             Inline::Code(t) => push(t, Look { mono: true, ..look }),
             Inline::LineBreak => push("\n", look),
+            Inline::Note(_) => {}
             _ if depth > MAX_DEPTH => {}
             Inline::Strong(c) => walk(c, Look { bold: true, ..look }, links, out, depth + 1),
             Inline::Emph(c) => walk(
@@ -276,11 +277,11 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 self.paragraph(&para, ctx, BODY, 1.4, false);
                 self.gap(6.0);
             }
-            Block::Image(alt) => {
-                let text = if alt.trim().is_empty() {
+            Block::Image(p) => {
+                let text = if p.alt.trim().is_empty() {
                     "[image]"
                 } else {
-                    alt.as_str()
+                    p.alt.as_str()
                 };
                 let spans = vec![Span {
                     text: text.to_owned(),
@@ -313,7 +314,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 self.gap(6.0);
             }
             Block::CodeBlock(t) => self.code(t, ctx),
-            Block::Table { header, rows } => self.table(header, rows, ctx, depth),
+            Block::Table { header, rows, .. } => self.table(header, rows, ctx, depth),
             Block::Rule => {
                 self.ensure(8.0);
                 let y = self.y + 3.0;

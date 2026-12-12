@@ -1,5 +1,9 @@
 //! The document model every reader fills and every writer prints.
 
+// TEMPORARY: pictures, notes and alignment are filled in by the round-4
+// reader and writer work; remove this once they are used.
+#![allow(dead_code)]
+
 /// Deepest nesting (lists in quotes in lists ...) a reader keeps. Deeper
 /// content is flattened into its parent, so writers can recurse safely.
 pub const MAX_DEPTH: usize = 24;
@@ -41,11 +45,108 @@ pub enum Block {
         header: Vec<Inlines>,
         /// The other rows.
         rows: Vec<Vec<Inlines>>,
+        /// Column alignment; shorter than the table means `Default` for the
+        /// rest.
+        align: Vec<Align>,
     },
     /// A horizontal rule.
     Rule,
-    /// A picture, kept as its description only.
-    Image(String),
+    /// A picture.
+    Image(Picture),
+}
+
+/// How a table column is aligned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Align {
+    /// Not said: writers choose (numbers right, text left).
+    #[default]
+    Default,
+    Left,
+    Center,
+    Right,
+}
+
+/// A picture's encoding. Only these are kept; anything else keeps its
+/// description only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureKind {
+    Png,
+    Jpeg,
+    Gif,
+}
+
+impl PictureKind {
+    /// Sniffs the encoding from the first bytes.
+    pub fn sniff(data: &[u8]) -> Option<Self> {
+        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(Self::Png)
+        } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            Some(Self::Jpeg)
+        } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+            Some(Self::Gif)
+        } else {
+            None
+        }
+    }
+
+    /// File extension.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Gif => "gif",
+        }
+    }
+
+    /// MIME type.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+        }
+    }
+}
+
+/// Most bytes one picture may hold; bigger ones keep their description.
+pub const MAX_PICTURE_BYTES: usize = 32 << 20;
+/// Most pictures one document keeps; later ones keep their description.
+pub const MAX_PICTURES: usize = 500;
+
+/// A picture in a document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    /// Its description (alt text); may be empty.
+    pub alt: String,
+    /// The encoded bytes, shared so documents clone cheaply. `None` when
+    /// only the description is known (a link to a file we cannot read).
+    pub data: Option<(PictureKind, std::sync::Arc<Vec<u8>>)>,
+    /// Size the source asked for, in points, if it said.
+    pub size_pt: Option<(f32, f32)>,
+}
+
+impl Picture {
+    /// A picture known only by its description.
+    pub fn alt_only(alt: impl Into<String>) -> Self {
+        Self {
+            alt: alt.into(),
+            data: None,
+            size_pt: None,
+        }
+    }
+
+    /// A picture with bytes, if they are a kept encoding and not too big.
+    pub fn with_data(alt: impl Into<String>, data: Vec<u8>, size_pt: Option<(f32, f32)>) -> Self {
+        let data = (data.len() <= MAX_PICTURE_BYTES)
+            .then(|| PictureKind::sniff(&data))
+            .flatten()
+            .map(|k| (k, std::sync::Arc::new(data)));
+        Self {
+            alt: alt.into(),
+            data,
+            size_pt,
+        }
+    }
 }
 
 /// One piece of text inside a block.
@@ -68,6 +169,9 @@ pub enum Inline {
     },
     /// A forced line break.
     LineBreak,
+    /// A footnote: its marker goes here, its text is these blocks. Writers
+    /// without footnotes print them as numbered notes at the end.
+    Note(Vec<Block>),
 }
 
 /// Whether `url` is safe to put in an output file: web, mail or in-page
@@ -120,6 +224,8 @@ fn push_inline_text(items: &[Inline], out: &mut String) {
             Inline::Strong(c) | Inline::Emph(c) => push_inline_text(c, out),
             Inline::Link { text, .. } => push_inline_text(text, out),
             Inline::LineBreak => out.push('\n'),
+            // A note's text is not part of the line it is attached to.
+            Inline::Note(_) => {}
         }
     }
 }
@@ -128,14 +234,15 @@ fn push_inline_text(items: &[Inline], out: &mut String) {
 pub fn block_text(b: &Block) -> String {
     match b {
         Block::Heading(_, i) | Block::Paragraph(i) => inline_text(i),
-        Block::CodeBlock(t) | Block::Image(t) => t.clone(),
+        Block::CodeBlock(t) => t.clone(),
+        Block::Image(p) => p.alt.clone(),
         Block::List { items, .. } => items
             .iter()
             .map(|i| blocks_text(i))
             .collect::<Vec<_>>()
             .join("\n"),
         Block::Quote(c) => blocks_text(c),
-        Block::Table { header, rows } => std::iter::once(header)
+        Block::Table { header, rows, .. } => std::iter::once(header)
             .chain(rows.iter())
             .map(|r| {
                 r.iter()

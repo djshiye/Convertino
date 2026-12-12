@@ -30,6 +30,7 @@ fn inlines(items: &[Inline], out: &mut String) {
                 None => inlines(text, out),
             },
             Inline::LineBreak => out.push_str("<br>\n"),
+            Inline::Note(_) => {}
         }
     }
 }
@@ -74,7 +75,7 @@ fn blocks(bs: &[Block], out: &mut String) {
                 blocks(c, out);
                 out.push_str("</blockquote>\n");
             }
-            Block::Table { header, rows } => {
+            Block::Table { header, rows, .. } => {
                 out.push_str("<table>\n<thead><tr>");
                 for c in header {
                     out.push_str("<th>");
@@ -94,7 +95,7 @@ fn blocks(bs: &[Block], out: &mut String) {
                 out.push_str("</tbody>\n</table>\n");
             }
             Block::Rule => out.push_str("<hr>\n"),
-            Block::Image(alt) => out.push_str(&format!("<p><em>{}</em></p>\n", xml_escape(alt))),
+            Block::Image(p) => out.push_str(&format!("<p><em>{}</em></p>\n", xml_escape(&p.alt))),
         }
     }
 }

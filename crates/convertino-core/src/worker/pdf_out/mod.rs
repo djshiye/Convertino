@@ -38,7 +38,7 @@ fn chars_inline(items: &[Inline], out: &mut BTreeSet<char>) {
             Inline::Text(t) | Inline::Code(t) => out.extend(t.chars()),
             Inline::Strong(c) | Inline::Emph(c) => chars_inline(c, out),
             Inline::Link { text, .. } => chars_inline(text, out),
-            Inline::LineBreak => {}
+            Inline::LineBreak | Inline::Note(_) => {}
         }
     }
 }
@@ -47,10 +47,11 @@ fn chars_blocks(blocks: &[Block], out: &mut BTreeSet<char>) {
     for b in blocks {
         match b {
             Block::Heading(_, i) | Block::Paragraph(i) => chars_inline(i, out),
-            Block::CodeBlock(t) | Block::Image(t) => out.extend(t.chars()),
+            Block::CodeBlock(t) => out.extend(t.chars()),
+            Block::Image(p) => out.extend(p.alt.chars()),
             Block::List { items, .. } => items.iter().for_each(|i| chars_blocks(i, out)),
             Block::Quote(c) => chars_blocks(c, out),
-            Block::Table { header, rows } => {
+            Block::Table { header, rows, .. } => {
                 for cell in header.iter().chain(rows.iter().flatten()) {
                     chars_inline(cell, out);
                 }

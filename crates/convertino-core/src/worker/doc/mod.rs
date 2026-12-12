@@ -21,7 +21,10 @@ mod pkg;
 mod txt_read;
 mod xml;
 
-pub(crate) use model::{Block, Document, Inline, Inlines, safe_url, xml_escape};
+#[allow(unused_imports)] // Align and PictureKind: used by readers and writers next.
+pub(crate) use model::{
+    Align, Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, xml_escape,
+};
 pub(crate) use pkg::Pkg;
 
 use crate::format::Format;
@@ -50,7 +53,11 @@ pub fn table_document(title: &str, rows: Vec<Vec<String>>) -> Document {
         Vec::new()
     } else {
         let header = rows.remove(0);
-        vec![Block::Table { header, rows }]
+        vec![Block::Table {
+            header,
+            rows,
+            align: Vec::new(),
+        }]
     };
     Document {
         title: title.to_owned(),

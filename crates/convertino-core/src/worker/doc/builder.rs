@@ -201,7 +201,11 @@ impl Builder {
                 rows.retain(|r| !r.is_empty());
                 if !rows.is_empty() {
                     let header = rows.remove(0);
-                    self.push_block(Block::Table { header, rows });
+                    self.push_block(Block::Table {
+                        header,
+                        rows,
+                        align: Vec::new(),
+                    });
                 }
             }
             Kind::CodeBlock => {
@@ -333,7 +337,7 @@ impl Builder {
                 self.text(&format!("[{alt}]"));
             }
         } else if !alt.is_empty() {
-            self.push_block(Block::Image(alt.to_owned()));
+            self.push_block(Block::Image(super::Picture::alt_only(alt)));
         }
     }
 
