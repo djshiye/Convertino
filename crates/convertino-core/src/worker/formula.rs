@@ -42,8 +42,17 @@ pub fn evaluate_all(sheet: &Sheet<'_>) -> HashMap<Pos, f64> {
     }
     ev.done
         .into_iter()
-        .filter_map(|(p, v)| v.map(|v| (p, v)))
+        .filter_map(|(p, v)| v.map(|v| (p, general(v))))
         .collect()
+}
+
+/// Rounds to 15 significant digits, as spreadsheets show results, so
+/// `C2*D2` gives 349.65 rather than 349.65000000000003.
+pub fn general(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    format!("{v:.14e}").parse().unwrap_or(v)
 }
 
 struct Eval<'s, 'a> {
@@ -393,6 +402,17 @@ mod tests {
         for r in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"] {
             assert_eq!(at(&m, r), None, "{r}");
         }
+    }
+
+    #[test]
+    fn results_have_no_float_noise() {
+        let m = run(
+            &[("A1", 35.0), ("B1", 9.99), ("A2", 0.1)],
+            &[("C1", "A1*B1"), ("C2", "A2+0.2")],
+        );
+        assert_eq!(at(&m, "C1"), Some(349.65));
+        assert_eq!(at(&m, "C2"), Some(0.3));
+        assert_eq!(general(1e-300), 1e-300);
     }
 
     #[test]
