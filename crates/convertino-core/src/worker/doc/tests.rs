@@ -1,4 +1,4 @@
-//! Round trips, hostile input and the Typst sandbox.
+//! Round trips, hostile input and PDF safety.
 
 #![allow(
     clippy::unwrap_used,
@@ -237,77 +237,35 @@ fn pdf_is_made_from_hostile_text_without_running_it() {
     let hostile = [
         "#import \"x\"",
         "#read(\"/etc/passwd\")",
-        "#let x = 1 #panic()",
-        "\"; #read(\"/etc/hostname\") \"",
-        "]#image(\"/etc/passwd\")[",
-        "\\ $ * _ ` @ < > = - + /",
+        ")Tj ET Q (",
+        "\\\\ \\) ((( )))",
+        "] TJ /F0 99 Tf (",
+        "<</Type/Catalog>> endobj 1 0 obj",
     ];
     let d = Document {
-        title: "#read(\"/etc/passwd\")".into(),
+        title: "#read(\"/etc/passwd\") )(".into(),
         blocks: hostile
             .iter()
             .map(|t| {
                 Block::Paragraph(vec![
                     Inline::Text((*t).to_owned()),
-                    Inline::Code((*t).to_owned()),
                     Inline::Link {
                         text: vec![Inline::Text((*t).to_owned())],
                         url: format!("https://x.org/{t}"),
                     },
                 ])
             })
-            .chain([
-                Block::Heading(1, vec![Inline::Text(hostile[0].into())]),
-                Block::CodeBlock(hostile.join("\n")),
-            ])
+            .chain([Block::CodeBlock(hostile.join("\n"))])
             .collect(),
     };
-    let src = typst_markup::markup(&d, &["A".into()], &["B".into()]);
-    for line in src.lines().skip(14) {
-        // Outside string literals only generated calls may appear.
-        let mut in_str = false;
-        let mut esc = false;
-        let mut outside = String::new();
-        for c in line.chars() {
-            if in_str {
-                if esc {
-                    esc = false;
-                } else if c == '\\' {
-                    esc = true;
-                } else if c == '"' {
-                    in_str = false;
-                }
-            } else if c == '"' {
-                in_str = true;
-            } else {
-                outside.push(c);
-            }
+    let pdf = match write(Format::Pdf, &d) {
+        Ok(p) => p,
+        Err(e) => {
+            assert_eq!(e, WorkerError::NoFonts);
+            return;
         }
-        for bad in ["import", "read(", "panic", "image(", "let "] {
-            assert!(!outside.contains(bad), "{bad} outside a string: {line}");
-        }
-    }
-    match write(Format::Pdf, &d) {
-        Ok(pdf) => assert!(pdf.starts_with(b"%PDF")),
-        Err(e) => assert_eq!(e, WorkerError::NoFonts),
-    }
-}
-
-#[test]
-fn typst_cannot_read_files() {
-    for src in [
-        "#read(\"/etc/passwd\")",
-        "#image(\"/etc/passwd\")",
-        "#import \"/etc/passwd\": x",
-        "#include \"other.typ\"",
-        "#csv(\"/etc/passwd\")",
-        "#import \"@preview/cetz:0.3.0\": canvas",
-    ] {
-        match pdf_write::compile_raw(src) {
-            Err(WorkerError::NoFonts) => return,
-            Err(_) => {}
-            Ok(_) => panic!("{src} compiled"),
-        }
-    }
-    assert!(pdf_write::compile_raw("Hello").is_ok());
+    };
+    assert!(pdf.starts_with(b"%PDF-"));
+    assert!(pdf.trim_ascii_end().ends_with(b"%%EOF"));
+    crate::worker::pdf_out::assert_text_extracts(&pdf, &hostile);
 }

@@ -11,6 +11,7 @@ mod image;
 mod media;
 mod ods;
 mod pdf;
+mod pdf_out;
 pub mod probe;
 pub mod selftest;
 mod table;

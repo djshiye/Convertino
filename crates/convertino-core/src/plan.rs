@@ -26,7 +26,7 @@ pub enum Recipe {
     /// Audio or video through FFmpeg.
     Media,
     /// Markdown, HTML, text, DOCX or ODT through the Rust document model;
-    /// PDF output is laid out in-process with Typst.
+    /// PDF output is laid out in-process by the Convertino PDF writer.
     Document,
     /// CSV, Excel and OpenDocument sheets in Rust; PDF output through the
     /// document model.

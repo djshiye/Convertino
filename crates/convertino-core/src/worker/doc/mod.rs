@@ -19,10 +19,9 @@ mod odt_write;
 mod pdf_write;
 mod pkg;
 mod txt_read;
-mod typst_markup;
 mod xml;
 
-pub(crate) use model::{Block, Document, Inline, xml_escape};
+pub(crate) use model::{Block, Document, Inline, Inlines, safe_url, xml_escape};
 pub(crate) use pkg::Pkg;
 
 use crate::format::Format;

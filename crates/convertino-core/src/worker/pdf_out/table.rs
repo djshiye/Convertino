@@ -1,0 +1,237 @@
+//! Tables: column widths from the content, wrapped cells, a header row
+//! repeated on every page, and rows that only split when one is taller
+//! than a page.
+
+use super::layout::{Ctx, Layouter};
+use super::page::{MARGIN, Op};
+use super::text::{Line, Para, break_lines, min_width, natural_width};
+use crate::worker::doc::Inlines;
+
+/// Horizontal and vertical padding inside a cell.
+const HPAD: f32 = 4.0;
+const VPAD: f32 = 3.0;
+/// Rows read to size the columns.
+const SAMPLE_ROWS: usize = 400;
+const LINE: [f32; 3] = [0.62, 0.64, 0.68];
+const HEAD_BG: [f32; 3] = [0.9, 0.92, 0.95];
+
+/// Widths of columns (including padding) for the measured content.
+/// `natural` and `min` hold content widths without padding.
+pub fn column_widths(natural: &[f32], min: &[f32], avail: f32) -> Vec<f32> {
+    let pad = 2.0 * HPAD;
+    let nat: Vec<f32> = natural.iter().map(|w| w.max(12.0) + pad).collect();
+    let mn: Vec<f32> = min
+        .iter()
+        .zip(&nat)
+        .map(|(m, n)| (m + pad).min(*n))
+        .collect();
+    let (sn, sm) = (nat.iter().sum::<f32>(), mn.iter().sum::<f32>());
+    if sn <= avail {
+        return nat;
+    }
+    if sm <= avail {
+        let extra = avail - sm;
+        let weight: f32 = nat.iter().zip(&mn).map(|(n, m)| n - m).sum();
+        return nat
+            .iter()
+            .zip(&mn)
+            .map(|(n, m)| m + extra * (n - m) / weight.max(0.001))
+            .collect();
+    }
+    mn.iter().map(|m| m * avail / sm.max(0.001)).collect()
+}
+
+/// A laid-out row: each cell's shaped text and lines.
+struct Row {
+    cells: Vec<(Para, Vec<Line>)>,
+    header: bool,
+}
+
+impl Row {
+    fn height(&self, lh: f32) -> f32 {
+        self.lines() as f32 * lh + 2.0 * VPAD
+    }
+
+    fn lines(&self) -> usize {
+        self.cells
+            .iter()
+            .map(|c| c.1.len())
+            .max()
+            .unwrap_or(1)
+            .max(1)
+    }
+}
+
+impl Layouter<'_, '_> {
+    fn shape_row(&mut self, cells: &[Inlines], cols: usize, header: bool, size: f32) -> Vec<Para> {
+        (0..cols)
+            .map(|c| {
+                let spans = cells
+                    .get(c)
+                    .map(|i| self.spans_of(i, header, false))
+                    .unwrap_or_default();
+                self.shaper.shape(&spans, size)
+            })
+            .collect()
+    }
+
+    fn wrap_row(paras: Vec<Para>, widths: &[f32], header: bool) -> Row {
+        let cells = paras
+            .into_iter()
+            .zip(widths)
+            .map(|(p, w)| {
+                let lines = break_lines(&p.glyphs, (w - 2.0 * HPAD).max(4.0));
+                (p, lines)
+            })
+            .collect();
+        Row { cells, header }
+    }
+
+    pub fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>], ctx: Ctx, depth: usize) {
+        let cols = rows
+            .iter()
+            .map(Vec::len)
+            .chain([header.len()])
+            .max()
+            .unwrap_or(0);
+        if cols == 0 {
+            return;
+        }
+        let size = if cols > 7 {
+            8.0
+        } else if cols > 4 {
+            8.8
+        } else {
+            9.5
+        };
+        let lh = size * 1.3;
+        // Measure the header and the first rows.
+        let mut natural = vec![0f32; cols];
+        let mut min = vec![0f32; cols];
+        let head = self.shape_row(header, cols, true, size);
+        let measured: Vec<Vec<Para>> = rows
+            .iter()
+            .take(SAMPLE_ROWS)
+            .map(|r| self.shape_row(r, cols, false, size))
+            .collect();
+        for paras in std::iter::once(&head).chain(measured.iter()) {
+            for (i, para) in paras.iter().enumerate() {
+                if let (Some(n), Some(m)) = (natural.get_mut(i), min.get_mut(i)) {
+                    *n = n.max(natural_width(&para.glyphs));
+                    *m = m.max(min_width(&para.glyphs));
+                }
+            }
+        }
+        let mut avail = ctx.w;
+        let want_wide = depth == 0 && cols >= 5 && {
+            let total: f32 = natural.iter().map(|w| w.max(12.0) + 2.0 * HPAD).sum();
+            total > avail
+        };
+        if depth == 0 {
+            if want_wide && !self.is_landscape() {
+                self.new_page(true);
+            } else if !want_wide && self.is_landscape() {
+                self.new_page(false);
+            }
+            avail = Self::full_width(self.is_landscape());
+        }
+        let x0 = if depth == 0 { MARGIN } else { ctx.x };
+        let widths = column_widths(&natural, &min, avail.min(self.page_size().0 - x0 - MARGIN));
+        let head_row = Self::wrap_row(head, &widths, true);
+        let head_h = head_row.height(lh);
+        self.gap(4.0);
+        let mut measured = measured.into_iter();
+        for (n, r) in rows.iter().enumerate() {
+            if self.stop.is_some() {
+                return;
+            }
+            let paras = measured
+                .next()
+                .unwrap_or_else(|| self.shape_row(r, cols, false, size));
+            let row = Self::wrap_row(paras, &widths, false);
+            self.place_row(&row, &head_row, head_h, x0, &widths, lh, n == 0);
+        }
+        if rows.is_empty() {
+            self.place_row(&head_row, &head_row, head_h, x0, &widths, lh, false);
+        }
+        self.gap(8.0);
+    }
+
+    /// Draws `row`, starting a new page (and repeating the header) when it
+    /// does not fit.
+    #[allow(clippy::too_many_arguments)]
+    fn place_row(
+        &mut self,
+        row: &Row,
+        head: &Row,
+        head_h: f32,
+        x0: f32,
+        widths: &[f32],
+        lh: f32,
+        first: bool,
+    ) {
+        self.ensure(0.0);
+        if first {
+            // A table does not start with only its header at a page end.
+            self.ensure(head_h + row.height(lh).min(lh * 3.0 + 2.0 * VPAD));
+            self.draw_row(head, x0, widths, lh, 0, head.lines());
+        }
+        let total = row.lines();
+        let page_room = self.bottom() - MARGIN - head_h;
+        let mut from = 0usize;
+        while from < total && self.stop.is_none() {
+            let room = self.bottom() - self.y - 2.0 * VPAD;
+            let fit = (room / lh + 0.001).floor().max(0.0) as usize;
+            let remaining = total - from;
+            if fit >= remaining {
+                self.draw_row(row, x0, widths, lh, from, total);
+                return;
+            }
+            let whole_fits_fresh = from == 0 && row.height(lh) <= page_room;
+            if fit == 0 || whole_fits_fresh {
+                self.next_page();
+                self.draw_row(head, x0, widths, lh, 0, head.lines());
+                continue;
+            }
+            self.draw_row(row, x0, widths, lh, from, from + fit);
+            from += fit;
+            self.next_page();
+            self.draw_row(head, x0, widths, lh, 0, head.lines());
+        }
+    }
+
+    fn draw_row(&mut self, row: &Row, x0: f32, widths: &[f32], lh: f32, from: usize, to: usize) {
+        let h = (to - from) as f32 * lh + 2.0 * VPAD;
+        let top = self.y;
+        let mut x = x0;
+        for ((para, lines), w) in row.cells.iter().zip(widths) {
+            let page = self.page();
+            if row.header {
+                page.back.push(Op::Rect {
+                    x,
+                    y: top,
+                    w: *w,
+                    h,
+                    fill: Some(HEAD_BG),
+                    stroke: None,
+                });
+            }
+            page.ops.push(Op::Rect {
+                x,
+                y: top,
+                w: *w,
+                h,
+                fill: None,
+                stroke: Some((LINE, 0.5)),
+            });
+            for (k, l) in lines.iter().enumerate().skip(from).take(to - from) {
+                let size = para.glyphs.get(l.start).map_or(9.0, |g| g.size);
+                let base = top + VPAD + (k - from) as f32 * lh + lh * 0.5 + size * 0.33;
+                let glyphs = para.glyphs.get(l.start..l.end).unwrap_or_default().to_vec();
+                self.cell_line(x + HPAD, base, size, glyphs);
+            }
+            x += w;
+        }
+        self.y += h;
+    }
+}

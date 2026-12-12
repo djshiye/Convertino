@@ -1,0 +1,385 @@
+//! Writing laid-out pages as a PDF with embedded, subsetted fonts.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use pdf_writer::types::{ActionType, AnnotationType, CidFontType, FontFlags, SystemInfo};
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+use subsetter::GlyphRemapper;
+
+use super::fonts::{FontFile, FontSet};
+use super::page::{BLACK, LINK_RGB, Op, Page};
+use super::text::{Glyph, NO_LINK};
+use crate::protocol::WorkerError;
+
+/// A font as used by the pages.
+struct Used<'a> {
+    file: &'a FontFile,
+    remap: GlyphRemapper,
+    /// New glyph number to the text it stands for.
+    unicode: BTreeMap<u16, [char; 3]>,
+}
+
+fn deflate(data: &[u8]) -> Vec<u8> {
+    let mut e = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let _ = e.write_all(data);
+    e.finish().unwrap_or_default()
+}
+
+fn fin(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// Percent-encodes what a PDF URI string cannot hold.
+fn uri_bytes(u: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for b in u.bytes() {
+        if b.is_ascii_graphic() {
+            out.push(b);
+        } else {
+            out.extend(format!("%{b:02X}").bytes());
+        }
+    }
+    out
+}
+
+fn tag(n: usize) -> String {
+    let mut n = n + 1;
+    let mut s = String::new();
+    for _ in 0..6 {
+        s.push(char::from(b'A' + (n % 26) as u8));
+        n /= 26;
+    }
+    s
+}
+
+/// Key of a run of glyphs drawn with one font, size and colour.
+type SegKey = (u16, u32, u32);
+
+struct Writer<'a> {
+    used: BTreeMap<u16, Used<'a>>,
+    set: &'a FontSet,
+}
+
+impl<'a> Writer<'a> {
+    fn font(&mut self, i: u16) -> Option<&mut Used<'a>> {
+        if !self.used.contains_key(&i) {
+            let f = self.set.files.get(usize::from(i))?;
+            let mut remap = GlyphRemapper::new();
+            remap.remap(0);
+            self.used.insert(
+                i,
+                Used {
+                    file: f,
+                    remap,
+                    unicode: BTreeMap::new(),
+                },
+            );
+        }
+        self.used.get_mut(&i)
+    }
+
+    /// The content stream of a page.
+    fn content(&mut self, page: &Page) -> Vec<u8> {
+        let mut c = Content::new();
+        for op in page.back.iter().chain(&page.ops) {
+            match op {
+                Op::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill,
+                    stroke,
+                } => {
+                    c.save_state();
+                    let (x, w, h) = (fin(*x), fin(*w), fin(*h));
+                    let top = fin(page.h - y - h);
+                    if let Some([r, g, b]) = fill {
+                        c.set_fill_rgb(*r, *g, *b).rect(x, top, w, h).fill_nonzero();
+                    }
+                    if let Some(([r, g, b], lw)) = stroke {
+                        c.set_stroke_rgb(*r, *g, *b).set_line_width(*lw);
+                        if h == 0.0 {
+                            c.move_to(x, top).line_to(x + w, top).stroke();
+                        } else {
+                            c.rect(x, top, w, h).stroke();
+                        }
+                    }
+                    c.restore_state();
+                }
+                Op::Text { x, y, glyphs } => self.text(&mut c, page.h, *x, *y, glyphs),
+                Op::Link { .. } => {}
+            }
+        }
+        c.finish().to_vec()
+    }
+
+    fn text(&mut self, c: &mut Content, ph: f32, x: f32, y: f32, glyphs: &[Glyph]) {
+        let mut cx = x;
+        let mut seg: Vec<(u16, f32)> = Vec::new();
+        let mut seg_key: Option<SegKey> = None;
+        let (mut seg_x, mut seg_y) = (x, y);
+        for g in glyphs.iter().filter(|g| !g.hard) {
+            let key = (g.font, g.size.to_bits(), g.link);
+            let shifted = g.dx != 0.0 || g.dy != 0.0;
+            if seg_key != Some(key) || shifted {
+                self.flush(c, ph, &mut seg, seg_key, (seg_x, seg_y));
+                seg_key = Some(key);
+                seg_x = cx + g.dx;
+                seg_y = y - g.dy;
+            }
+            let Some(u) = self.font(g.font) else {
+                cx += g.adv;
+                continue;
+            };
+            let new = u.remap.remap(g.gid);
+            u.unicode.entry(new).or_insert(g.chars);
+            let em = f32::from(u.file.info.units_per_em.max(1));
+            let nominal = u
+                .file
+                .info
+                .advance(&u.file.data, g.gid)
+                .map_or(g.adv, |a| f32::from(a) * g.size / em);
+            let adj = -(g.adv - nominal) / g.size.max(0.1) * 1000.0;
+            seg.push((new, if adj.abs() > 0.4 { adj } else { 0.0 }));
+            cx += g.adv;
+            if shifted {
+                self.flush(c, ph, &mut seg, seg_key, (seg_x, seg_y));
+                seg_key = None;
+            }
+        }
+        self.flush(c, ph, &mut seg, seg_key, (seg_x, seg_y));
+    }
+
+    fn flush(
+        &mut self,
+        c: &mut Content,
+        ph: f32,
+        seg: &mut Vec<(u16, f32)>,
+        key: Option<SegKey>,
+        (x, y): (f32, f32),
+    ) {
+        let Some((font, size, link)) = key else {
+            seg.clear();
+            return;
+        };
+        if seg.is_empty() {
+            return;
+        }
+        let name = format!("F{font}");
+        let [r, g, b] = if link == NO_LINK { BLACK } else { LINK_RGB };
+        c.begin_text()
+            .set_font(Name(name.as_bytes()), f32::from_bits(size))
+            .set_fill_rgb(r, g, b)
+            .set_text_matrix([1.0, 0.0, 0.0, 1.0, fin(x), fin(ph - y)]);
+        {
+            let mut sp = c.show_positioned();
+            let mut items = sp.items();
+            let mut buf: Vec<u8> = Vec::new();
+            for (gid, adj) in seg.iter() {
+                buf.extend(gid.to_be_bytes());
+                if *adj != 0.0 {
+                    items.show(Str(&buf));
+                    buf.clear();
+                    items.adjust(*adj);
+                }
+            }
+            if !buf.is_empty() {
+                items.show(Str(&buf));
+            }
+        }
+        c.end_text();
+        seg.clear();
+    }
+}
+
+/// Writes the finished PDF.
+pub fn write(
+    pages: &[Page],
+    links: &[String],
+    set: &FontSet,
+    title: &str,
+) -> Result<Vec<u8>, WorkerError> {
+    let mut w = Writer {
+        used: BTreeMap::new(),
+        set,
+    };
+    let streams: Vec<Vec<u8>> = pages.iter().map(|p| deflate(&w.content(p))).collect();
+
+    let mut pdf = Pdf::new();
+    let (catalog, tree, info) = (Ref::new(1), Ref::new(2), Ref::new(3));
+    let mut next = 4;
+    let mut alloc = || {
+        next += 1;
+        Ref::new(next - 1)
+    };
+    let mut font_refs: HashMap<u16, Ref> = HashMap::new();
+    for (idx, used) in &w.used {
+        let r = embed_font(&mut pdf, &mut alloc, *idx, used, set)?;
+        font_refs.insert(*idx, r);
+    }
+
+    let page_refs: Vec<Ref> = pages.iter().map(|_| alloc()).collect();
+    pdf.catalog(catalog).pages(tree);
+    pdf.pages(tree)
+        .kids(page_refs.iter().copied())
+        .count(page_refs.len() as i32);
+    pdf.document_info(info)
+        .title(TextStr(title))
+        .producer(TextStr("Convertino"));
+    for ((page, &pref), stream) in pages.iter().zip(&page_refs).zip(&streams) {
+        let content = alloc();
+        let mut annots = Vec::new();
+        for op in &page.ops {
+            if let Op::Link {
+                x,
+                y,
+                w: lw,
+                h,
+                link,
+            } = op
+            {
+                let Some(url) = links.get(*link as usize) else {
+                    continue;
+                };
+                let a = alloc();
+                let (x0, y0) = (fin(*x), fin(page.h - y - h));
+                let mut an = pdf.annotation(a);
+                an.subtype(AnnotationType::Link)
+                    .rect(Rect::new(x0, y0, fin(x0 + lw), fin(y0 + h)))
+                    .border(0.0, 0.0, 0.0, None);
+                an.action()
+                    .action_type(ActionType::Uri)
+                    .uri(Str(&uri_bytes(url)));
+                an.finish();
+                annots.push(a);
+            }
+        }
+        let mut p = pdf.page(pref);
+        p.parent(tree)
+            .media_box(Rect::new(0.0, 0.0, page.w, page.h))
+            .contents(content);
+        if !annots.is_empty() {
+            p.annotations(annots.iter().copied());
+        }
+        let mut res = p.resources();
+        let mut fonts = res.fonts();
+        for (idx, r) in &font_refs {
+            fonts.pair(Name(format!("F{idx}").as_bytes()), *r);
+        }
+        fonts.finish();
+        res.finish();
+        p.finish();
+        pdf.stream(content, stream).filter(Filter::FlateDecode);
+    }
+    Ok(pdf.finish())
+}
+
+fn embed_font(
+    pdf: &mut Pdf,
+    alloc: &mut impl FnMut() -> Ref,
+    idx: u16,
+    used: &Used<'_>,
+    set: &FontSet,
+) -> Result<Ref, WorkerError> {
+    let file = set.files.get(usize::from(idx)).ok_or(WorkerError::Failed)?;
+    let subset =
+        subsetter::subset(&file.data, file.index, &used.remap).map_err(|_| WorkerError::Failed)?;
+    let info = &used.file.info;
+    let truetype = info.truetype;
+    let ps = &info.ps_name;
+    let base = format!(
+        "{}+{}",
+        tag(usize::from(idx)),
+        if ps.is_empty() { "Font" } else { ps }
+    );
+    let (type0, cid, desc, ff, cmap) = (alloc(), alloc(), alloc(), alloc(), alloc());
+
+    let k = 1000.0 / f32::from(info.units_per_em.max(1));
+    let bb = info.bbox;
+    let mut d = pdf.font_descriptor(desc);
+    let mut flags = FontFlags::NON_SYMBOLIC;
+    if info.mono {
+        flags |= FontFlags::FIXED_PITCH;
+    }
+    if info.italic {
+        flags |= FontFlags::ITALIC;
+    }
+    d.name(Name(base.as_bytes()))
+        .flags(flags)
+        .bbox(Rect::new(
+            f32::from(bb[0]) * k,
+            f32::from(bb[1]) * k,
+            f32::from(bb[2]) * k,
+            f32::from(bb[3]) * k,
+        ))
+        .italic_angle(info.italic_angle)
+        .ascent(f32::from(info.ascender) * k)
+        .descent(f32::from(info.descender) * k)
+        .cap_height(f32::from(info.cap_height) * k)
+        .stem_v(80.0);
+    if truetype {
+        d.font_file2(ff);
+    } else {
+        d.font_file3(ff);
+    }
+    d.finish();
+    let packed = deflate(&subset);
+    let mut stream = pdf.stream(ff, &packed);
+    stream.filter(Filter::FlateDecode);
+    if truetype {
+        stream.pair(Name(b"Length1"), subset.len() as i32);
+    } else {
+        stream.pair(Name(b"Subtype"), Name(b"OpenType"));
+    }
+    stream.finish();
+
+    let sys = SystemInfo {
+        registry: Str(b"Adobe"),
+        ordering: Str(b"Identity"),
+        supplement: 0,
+    };
+    let mut c = pdf.cid_font(cid);
+    c.subtype(if truetype {
+        CidFontType::Type2
+    } else {
+        CidFontType::Type0
+    })
+    .base_font(Name(base.as_bytes()))
+    .system_info(sys)
+    .font_descriptor(desc)
+    .default_width(0.0);
+    if truetype {
+        c.cid_to_gid_map_predefined(Name(b"Identity"));
+    }
+    let widths: Vec<f32> = used
+        .remap
+        .remapped_gids()
+        .map(|old| {
+            info.advance(&file.data, old)
+                .map_or(0.0, |a| f32::from(a) * k)
+        })
+        .collect();
+    c.widths().consecutive(0, widths);
+    c.finish();
+
+    let mut t = pdf.type0_font(type0);
+    t.base_font(Name(base.as_bytes()))
+        .encoding_predefined(Name(b"Identity-H"))
+        .descendant_font(cid)
+        .to_unicode(cmap);
+    t.finish();
+
+    let mut um = pdf_writer::types::UnicodeCmap::new(Name(b"Adobe-Identity-UCS"), sys);
+    for (gid, chars) in &used.unicode {
+        let s: Vec<char> = chars.iter().copied().take_while(|c| *c != '\0').collect();
+        if !s.is_empty() && *gid != 0 {
+            um.pair_with_multiple(*gid, s);
+        }
+    }
+    pdf.cmap(cmap, &um.finish());
+    Ok(type0)
+}
