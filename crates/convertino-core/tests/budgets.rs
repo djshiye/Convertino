@@ -159,7 +159,7 @@ fn spec_12_budgets() {
         .iter()
         .any(|t| t.format == Format::Pdf)
     {
-        // Cold: the very first LibreOffice job of this run.
+        // Cold: the very first document job of this run.
         let t = Instant::now();
         convert(&eng, &docx, Format::Pdf, &out);
         let cold = t.elapsed();
@@ -193,6 +193,25 @@ fn spec_12_budgets() {
         });
     } else {
         skipped.push("Markdown → PDF (not offered with this backend)");
+    }
+
+    // The same ten pages read back: every page drawn at 150 dpi.
+    if out.join("report.pdf").is_file() {
+        let pdf = out.join("report.pdf");
+        let (p50, p95) = measure(|| convert(&eng, &pdf, Format::Png, &out), true);
+        rows.push(Row {
+            name: "10-page PDF → PNG",
+            budget_ms: 3000,
+            p50,
+            p95,
+        });
+        let (p50, p95) = measure(|| convert(&eng, &pdf, Format::Docx, &out), true);
+        rows.push(Row {
+            name: "10-page PDF → DOCX",
+            budget_ms: 1500,
+            p50,
+            p95,
+        });
     }
 
     // 100 MB MP4, remuxed.

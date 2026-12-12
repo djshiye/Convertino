@@ -4,7 +4,6 @@
 |---|---|
 | `deps.sh` | The one list of system packages (Ubuntu, Fedora). README, `make deps` and CI all read it. |
 | `io.github.djshiye.Convertino.yaml` | The Flatpak manifest for the app. |
-| `io.github.djshiye.Convertino.Office.yaml` | The optional LibreOffice add-on (a Flatpak extension). |
 | `cargo-sources.json` | Every Rust crate with its checksum, made from `Cargo.lock`. |
 | `update-cargo-sources.sh` | Remakes `cargo-sources.json`. Run it when `Cargo.lock` changes. |
 | `pin-sources.sh` | Lists sources still marked `UNPINNED` and prints their sha256. |
@@ -26,12 +25,10 @@ Not granted: network, home folder, whole filesystem.
 
 | Tool | Path |
 |---|---|
-| `ffmpeg`, `ffprobe`, `pdftoppm`, `pdftotext`, `heif-convert` | `/app/bin` |
+| `ffmpeg`, `ffprobe`, `heif-convert` | `/app/bin` |
 | `convertino-worker` | `/app/libexec` |
-| `soffice` (LibreOffice, from the Office add-on) | `/app/office/bin/soffice` |
 
-The Rust code already searches `/app/bin` and `/app/libexec`. It must also
-search `/app/office/bin`, and put it in the sandbox `PATH`.
+The Rust code searches `/app/bin` and `/app/libexec`.
 
 ## What is in the bundled tools
 
@@ -59,8 +56,5 @@ written, so no tarball hash exists for those.
 
 - Nothing here was built. The Flatpak runtime lives on Flathub, which was not
   reachable from where this was written. CI is the first real build.
-- Poppler and LibreOffice are `UNPINNED` (their download hosts were blocked).
-  The version numbers for them were chosen without being able to check that
-  they exist.
 - The FFmpeg option names were written from memory of the FFmpeg build system
   and may need small fixes on the first CI run.

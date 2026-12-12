@@ -148,18 +148,6 @@ fn text_becomes_paragraphs() {
 }
 
 #[test]
-fn pdf_text_is_regrouped() {
-    let d = from_pdf_text(
-        "Hello wor-\nld again\nsecond line\n\nNext para\u{c}Page two\n",
-        "T",
-    );
-    assert_eq!(
-        text_of(&d),
-        "Hello world again second line\nNext para\nPage two"
-    );
-}
-
-#[test]
 fn deep_markdown_quotes() {
     let deep_quote = ">".repeat(200_000) + " x";
     let d = read(Format::Markdown, deep_quote.as_bytes(), "T").unwrap();

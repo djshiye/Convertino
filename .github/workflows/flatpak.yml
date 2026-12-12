@@ -13,11 +13,6 @@ on:
       - "crates/**"
       - ".github/workflows/flatpak.yml"
   workflow_dispatch:
-    inputs:
-      office:
-        description: "Also build the LibreOffice extension (large download)"
-        type: boolean
-        default: false
 
 concurrency:
   group: flatpak-${{ github.ref }}
@@ -28,7 +23,6 @@ permissions:
 
 env:
   APP_MANIFEST: build-aux/io.github.djshiye.Convertino.yaml
-  OFFICE_MANIFEST: build-aux/io.github.djshiye.Convertino.Office.yaml
 
 jobs:
   flatpak:
@@ -79,27 +73,3 @@ jobs:
         run: |
           flatpak run --filesystem="$PWD" --command=flatpak-builder-lint org.flatpak.Builder repo repo > lint-repo.json || true
           python3 -I build-aux/lint-check.py lint-repo.json
-
-  office:
-    # LibreOffice is a 200 MB download, so this only runs when asked.
-    if: github.event_name == 'workflow_dispatch' && inputs.office
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
-      options: --privileged
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Refuse unpinned sources
-        run: build-aux/pin-sources.sh --check build-aux/io.github.djshiye.Convertino.Office.yaml
-
-      - name: Build the Office extension
-        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
-        with:
-          manifest-path: ${{ env.OFFICE_MANIFEST }}
-          build-bundle: false
-          upload-artifact: false
-          cache-key: flatpak-office-${{ hashFiles('build-aux/*Office.yaml') }}

@@ -48,6 +48,8 @@ pub enum ConvertError {
     NoAudio,
     /// Text was asked for, but the PDF has no text layer.
     NoText,
+    /// The PDF is locked with a password.
+    Protected,
     /// No fonts are installed, so documents can't be laid out as PDF.
     NoFonts,
     /// The converter ran but produced nothing usable.
@@ -70,9 +72,6 @@ impl ConvertError {
             ConvertError::Damaged(_) => "This file looks damaged".into(),
             ConvertError::TooLarge => "This file is too large".into(),
             ConvertError::OutOfMemory => "Not enough memory".into(),
-            ConvertError::MissingTool(Tool::LibreOffice) => {
-                "Document support isn't installed".into()
-            }
             ConvertError::MissingTool(_) | ConvertError::SandboxUnavailable => {
                 "A part of Convertino is missing".into()
             }
@@ -81,6 +80,7 @@ impl ConvertError {
             ConvertError::TimedOut => "Conversion took too long".into(),
             ConvertError::NoAudio => "This video has no sound".into(),
             ConvertError::NoText => "This PDF has no text".into(),
+            ConvertError::Protected => "This PDF is protected".into(),
             ConvertError::NoFonts => "No fonts found".into(),
             ConvertError::Failed => "Couldn't convert".into(),
             ConvertError::Io(K::NotFound) => "The file was moved or deleted".into(),
@@ -117,9 +117,6 @@ impl ConvertError {
             ConvertError::OutOfMemory => {
                 "This file needs more memory than Convertino may use. Try a smaller file.".into()
             }
-            ConvertError::MissingTool(Tool::LibreOffice) => {
-                "Install LibreOffice from Software, then try again.".into()
-            }
             ConvertError::MissingTool(t) => {
                 format!(
                     "Install {} from Software, then try again.",
@@ -137,6 +134,9 @@ impl ConvertError {
             ConvertError::NoText => {
                 "It looks like a scan. Use a text-recognition app first, or convert it to PNG."
                     .into()
+            }
+            ConvertError::Protected => {
+                "It needs a password to open. Remove the password first, then try again.".into()
             }
             ConvertError::NoFonts => "Install a font package from Software, then try again.".into(),
             ConvertError::Failed => {
@@ -187,13 +187,13 @@ mod tests {
             ConvertError::TooLarge,
             ConvertError::OutOfMemory,
             ConvertError::MissingTool(Tool::Ffmpeg),
-            ConvertError::MissingTool(Tool::LibreOffice),
             ConvertError::SandboxUnavailable,
             ConvertError::FolderNotWritable,
             ConvertError::Cancelled,
             ConvertError::TimedOut,
             ConvertError::NoAudio,
             ConvertError::NoText,
+            ConvertError::Protected,
             ConvertError::NoFonts,
             ConvertError::Failed,
             ConvertError::Io(std::io::ErrorKind::NotFound),

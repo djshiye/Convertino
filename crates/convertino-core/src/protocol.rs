@@ -39,6 +39,8 @@ pub enum WorkerError {
     NoAudio,
     /// Text was asked for but the PDF has no text layer.
     NoText,
+    /// The PDF needs a password to open.
+    Protected,
     /// No fonts were found to lay out a document.
     NoFonts,
     /// The job used more memory than allowed and was stopped.
@@ -60,6 +62,7 @@ impl WorkerError {
             WorkerError::Failed => "failed".into(),
             WorkerError::NoAudio => "no-audio".into(),
             WorkerError::NoText => "no-text".into(),
+            WorkerError::Protected => "protected".into(),
             WorkerError::NoFonts => "no-fonts".into(),
             WorkerError::OutOfMemory => "out-of-memory".into(),
             WorkerError::TimedOut => "timed-out".into(),
@@ -75,6 +78,7 @@ impl WorkerError {
             "failed" => WorkerError::Failed,
             "no-audio" => WorkerError::NoAudio,
             "no-text" => WorkerError::NoText,
+            "protected" => WorkerError::Protected,
             "no-fonts" => WorkerError::NoFonts,
             "out-of-memory" => WorkerError::OutOfMemory,
             "timed-out" => WorkerError::TimedOut,
@@ -96,6 +100,7 @@ impl WorkerError {
             WorkerError::Failed => ConvertError::Failed,
             WorkerError::NoAudio => ConvertError::NoAudio,
             WorkerError::NoText => ConvertError::NoText,
+            WorkerError::Protected => ConvertError::Protected,
             WorkerError::NoFonts => ConvertError::NoFonts,
             WorkerError::OutOfMemory => ConvertError::OutOfMemory,
             WorkerError::TimedOut => ConvertError::TimedOut,
@@ -154,7 +159,7 @@ mod tests {
             Message::Error(WorkerError::OutOfMemory),
             Message::Error(WorkerError::TimedOut),
             Message::Error(WorkerError::Sandbox),
-            Message::Error(WorkerError::Missing(Tool::LibreOffice)),
+            Message::Error(WorkerError::Protected),
             Message::Error(WorkerError::Missing(Tool::HeifConvert)),
         ];
         for m in msgs {

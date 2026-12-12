@@ -83,27 +83,7 @@ fn frame(input: &Path, video: bool) -> WResult<DynamicImage> {
 
 /// The first page of a PDF, at most 256 pixels on its longest side.
 fn pdf_page(input: &Path) -> WResult<DynamicImage> {
-    let dir = scratch("thumb")?;
-    let prefix = dir.path().join("page");
-    let ok = command(Tool::Pdftoppm)?
-        .args([
-            "-f",
-            "1",
-            "-l",
-            "1",
-            "-singlefile",
-            "-png",
-            "-scale-to",
-            "256",
-        ])
-        .arg(input)
-        .arg(&prefix)
-        .status()
-        .map_err(|_| WorkerError::Missing(Tool::Pdftoppm))?;
-    if !ok.success() {
-        return Err(WorkerError::Damaged);
-    }
-    pictures::load_raster(&dir.path().join("page.png")).map(|(img, _)| img)
+    super::pdf::first_page(input, MAX_SIDE).map(DynamicImage::ImageRgb8)
 }
 
 /// Makes the preview and returns it in the wire format.

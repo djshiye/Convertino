@@ -1,6 +1,6 @@
 //! Confinement the worker applies to itself at start-up, before it reads
 //! the input or starts a converter. Everything here is inherited across
-//! `fork` and `exec`, so it also binds FFmpeg, LibreOffice and the rest.
+//! `fork` and `exec`, so it also binds FFmpeg and libheif.
 //!
 //! - Resource limits: file size, open files, no core dumps, and death with
 //!   the parent.
@@ -24,19 +24,10 @@ use super::seccomp::{self, Profile};
 const LANDLOCK_ABI: ABI = ABI::V6;
 
 /// System paths a converter may read and run, beyond the input itself.
-/// `/etc` is cherry-picked: fonts, the dynamic linker cache, time zone and
-/// LibreOffice's configuration.
+/// `/etc` is cherry-picked: fonts, the dynamic linker cache and time zone.
 ///
-/// `/etc/passwd` and `/etc/group` are not exposed: FFmpeg, Poppler
-/// and libheif work without them.
-///
-/// LibreOffice does not work under this backend. It insists on creating
-/// its single-instance socket directly in `/tmp` whenever `/tmp` looks
-/// writable (it ignores `TMPDIR` for this), and exits when that fails.
-/// Letting the sandbox create and delete sockets in the shared `/tmp`
-/// would let a compromised converter replace other programs' sockets, so
-/// that is not allowed; the capability check then hides LibreOffice's
-/// conversions instead. Bubblewrap and Flatpak give it a private `/tmp`.
+/// `/etc/passwd` and `/etc/group` are not exposed: FFmpeg and libheif work
+/// without them.
 pub const READ_ONLY: &[&str] = &[
     "/usr",
     "/bin",
@@ -51,7 +42,6 @@ pub const READ_ONLY: &[&str] = &[
     "/etc/ld.so.conf.d",
     "/etc/alternatives",
     "/etc/localtime",
-    "/etc/libreoffice",
     "/var/cache/fontconfig",
     "/dev/urandom",
     "/dev/random",

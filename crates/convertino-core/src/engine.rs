@@ -114,7 +114,7 @@ const PREVIEW_LIMITS: WorkerLimits = WorkerLimits {
     time: Duration::from_secs(10),
 };
 
-/// Capability checks: generous, since LibreOffice may start cold.
+/// Capability checks: generous, since FFmpeg may start cold.
 const PROBE_LIMITS: WorkerLimits = WorkerLimits {
     file_size: 1 << 30,
     memory: 2 << 30,
@@ -241,7 +241,7 @@ impl Engine {
 
     /// Checks, inside the sandbox, what each installed converter can really
     /// do, by converting tiny embedded samples. Blocks for a few seconds
-    /// (LibreOffice is the slowest), so call it on a background thread at
+    /// (FFmpeg is the slowest), so call it on a background thread at
     /// start-up. The result is cached and shared by clones of this engine.
     pub fn probe_capabilities(&self) -> Capabilities {
         let mut report = Capabilities::default();

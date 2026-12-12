@@ -13,35 +13,19 @@ pub enum Tool {
     Ffmpeg,
     /// FFprobe, ships with FFmpeg, for reading media details.
     Ffprobe,
-    /// LibreOffice in headless mode, for office documents and PDF export.
-    LibreOffice,
-    /// Poppler's `pdftoppm`, for PDF pages to pictures.
-    Pdftoppm,
-    /// Poppler's `pdftotext`, for the text of a PDF.
-    Pdftotext,
     /// libheif's `heif-convert`, for HEIC and AVIF photos.
     HeifConvert,
 }
 
 impl Tool {
     /// Every tool.
-    pub const ALL: &'static [Tool] = &[
-        Tool::Ffmpeg,
-        Tool::Ffprobe,
-        Tool::LibreOffice,
-        Tool::Pdftoppm,
-        Tool::Pdftotext,
-        Tool::HeifConvert,
-    ];
+    pub const ALL: &'static [Tool] = &[Tool::Ffmpeg, Tool::Ffprobe, Tool::HeifConvert];
 
     /// Executable names to look for, in order of preference.
     pub fn executables(self) -> &'static [&'static str] {
         match self {
             Tool::Ffmpeg => &["ffmpeg"],
             Tool::Ffprobe => &["ffprobe"],
-            Tool::LibreOffice => &["soffice", "libreoffice"],
-            Tool::Pdftoppm => &["pdftoppm"],
-            Tool::Pdftotext => &["pdftotext"],
             Tool::HeifConvert => &["heif-convert", "heif-dec"],
         }
     }
@@ -50,16 +34,13 @@ impl Tool {
     pub fn package_name(self) -> &'static str {
         match self {
             Tool::Ffmpeg | Tool::Ffprobe => "FFmpeg",
-            Tool::LibreOffice => "LibreOffice",
-            Tool::Pdftoppm | Tool::Pdftotext => "Poppler utilities (poppler-utils)",
             Tool::HeifConvert => "libheif tools (libheif-tools)",
         }
     }
 }
 
 /// Directories searched for tools, inside and outside the sandbox.
-/// `/app/office/bin` is the LibreOffice Flatpak extension (spec 9.7).
-pub const TOOL_DIRS: &[&str] = &["/app/bin", "/app/office/bin", "/usr/local/bin", "/usr/bin"];
+pub const TOOL_DIRS: &[&str] = &["/app/bin", "/usr/local/bin", "/usr/bin"];
 
 /// Finds the first existing executable for `tool` in `dirs`.
 pub fn find_in(tool: Tool, dirs: &[&str]) -> Option<PathBuf> {

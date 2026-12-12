@@ -4,9 +4,8 @@ use std::path::Path;
 
 use calamine::{Data, Reader};
 
-use super::{Job, WResult, ensure_output, move_file, safe_name, scratch};
+use super::{Job, WResult, ensure_output, safe_name};
 use crate::format::Format;
-use crate::plan::prefers_office;
 use crate::protocol::WorkerError;
 
 /// Most cells read from one file, to stop decompression bombs.
@@ -245,20 +244,8 @@ fn typed(sheets: Vec<Sheet>, from: Format) -> Vec<Sheet> {
 /// Most rows of a sheet laid out in a PDF.
 const MAX_PDF_ROWS: usize = 5000;
 
-/// Table conversions. LibreOffice is used where it is installed and better
-/// (see [`crate::plan::prefers_office`]); otherwise, and when it fails, Rust
-/// does the work, including PDF output through the document model.
+/// Table conversions, including PDF output through the document model.
 pub fn convert(job: &Job) -> WResult {
-    if prefers_office(job.from, job.to)
-        && let Some(Ok(())) = office_first(job)
-    {
-        return Ok(());
-    }
-    convert_rust(job)
-}
-
-/// The Rust path alone, which also runs when LibreOffice is missing.
-pub(crate) fn convert_rust(job: &Job) -> WResult {
     let sheets = read(job.from, &job.input, &job.title)?;
     match job.to {
         Format::Csv => write_csv_result(job, &sheets),
@@ -285,27 +272,6 @@ pub(crate) fn convert_rust(job: &Job) -> WResult {
         }
         _ => Err(WorkerError::Unsupported),
     }
-}
-
-/// Tries LibreOffice. CSV goes through XLSX first so numbers keep their
-/// type and the text encoding is handled here. `None` when LibreOffice
-/// isn't there.
-fn office_first(job: &Job) -> Option<WResult> {
-    crate::tools::find_in(crate::tools::Tool::LibreOffice, crate::tools::TOOL_DIRS)?;
-    let run = || -> WResult {
-        let dir = scratch("table")?;
-        let (input, from) = if job.from == Format::Csv {
-            let sheets = typed(read(job.from, &job.input, &job.title)?, job.from);
-            let xlsx = dir.path().join("table.xlsx");
-            write_xlsx(&sheets, &xlsx)?;
-            (xlsx, Format::Xlsx)
-        } else {
-            (job.input.clone(), job.from)
-        };
-        let produced = super::document::office_convert(&input, from, job.to)?;
-        move_file(&produced, &job.result_file())
-    };
-    Some(run())
 }
 
 fn csv_bytes(sheet: &Sheet) -> WResult<Vec<u8>> {
