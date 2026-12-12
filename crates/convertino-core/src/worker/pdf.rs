@@ -112,12 +112,14 @@ pub(crate) fn first_page(path: &Path, side: u32) -> WResult<RgbImage> {
 fn encode(img: &RgbImage, to: Format, out: &mut impl Write) -> WResult {
     let (w, h) = img.dimensions();
     let done = match to {
-        Format::Png => image::codecs::png::PngEncoder::new(out).write_image(
-            img.as_raw(),
-            w,
-            h,
-            ExtendedColorType::Rgb8,
-        ),
+        // Pages are mostly flat white, so fast compression keeps files small
+        // and saves seconds on a long document.
+        Format::Png => image::codecs::png::PngEncoder::new_with_quality(
+            out,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        )
+        .write_image(img.as_raw(), w, h, ExtendedColorType::Rgb8),
         Format::Jpeg => image::codecs::jpeg::JpegEncoder::new_with_quality(out, JPEG_QUALITY)
             .write_image(img.as_raw(), w, h, ExtendedColorType::Rgb8),
         _ => return Err(WorkerError::Unsupported),
