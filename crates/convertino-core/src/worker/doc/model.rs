@@ -1,9 +1,5 @@
 //! The document model every reader fills and every writer prints.
 
-// Align and Inline::Note are filled in by the footnote and table-alignment
-// work; remove this once they are used. Pictures no longer need it.
-#![allow(dead_code)]
-
 /// Deepest nesting (lists in quotes in lists ...) a reader keeps. Deeper
 /// content is flattened into its parent, so writers can recurse safely.
 pub const MAX_DEPTH: usize = 24;

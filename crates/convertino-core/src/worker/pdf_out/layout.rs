@@ -29,6 +29,7 @@ struct Look {
     bold: bool,
     italic: bool,
     mono: bool,
+    sup: bool,
     link: Option<u32>,
 }
 
@@ -62,12 +63,22 @@ pub struct Layouter<'s, 'f> {
     landscape: bool,
     decors: Vec<Decor>,
     marker: Option<(Vec<Glyph>, f32)>,
+    /// Footnote bodies met so far, in order. `None` once they are being
+    /// listed, where notes do not nest.
+    pub notes: Option<Vec<Vec<Block>>>,
     pub stop: Option<Stop>,
     pub images: ImageStore,
 }
 
 /// Inlines as spans, links registered in `links`.
-fn walk(items: &[Inline], look: Look, links: &mut Vec<String>, out: &mut Vec<Span>, depth: usize) {
+fn walk(
+    items: &[Inline],
+    look: Look,
+    links: &mut Vec<String>,
+    mut notes: Option<&mut Vec<Vec<Block>>>,
+    out: &mut Vec<Span>,
+    depth: usize,
+) {
     for i in items {
         let mut push = |t: &str, l: Look| {
             if !t.is_empty() {
@@ -76,6 +87,7 @@ fn walk(items: &[Inline], look: Look, links: &mut Vec<String>, out: &mut Vec<Spa
                     bold: l.bold,
                     italic: l.italic,
                     mono: l.mono,
+                    sup: l.sup,
                     link: l.link.unwrap_or(NO_LINK),
                 });
             }
@@ -84,9 +96,21 @@ fn walk(items: &[Inline], look: Look, links: &mut Vec<String>, out: &mut Vec<Spa
             Inline::Text(t) => push(t, look),
             Inline::Code(t) => push(t, Look { mono: true, ..look }),
             Inline::LineBreak => push("\n", look),
-            Inline::Note(_) => {}
+            Inline::Note(b) => {
+                if let Some(n) = notes.as_deref_mut().filter(|n| n.len() < 10_000) {
+                    n.push(b.clone());
+                    push(&n.len().to_string(), Look { sup: true, ..look });
+                }
+            }
             _ if depth > MAX_DEPTH => {}
-            Inline::Strong(c) => walk(c, Look { bold: true, ..look }, links, out, depth + 1),
+            Inline::Strong(c) => walk(
+                c,
+                Look { bold: true, ..look },
+                links,
+                notes.as_deref_mut(),
+                out,
+                depth + 1,
+            ),
             Inline::Emph(c) => walk(
                 c,
                 Look {
@@ -94,6 +118,7 @@ fn walk(items: &[Inline], look: Look, links: &mut Vec<String>, out: &mut Vec<Spa
                     ..look
                 },
                 links,
+                notes.as_deref_mut(),
                 out,
                 depth + 1,
             ),
@@ -108,7 +133,7 @@ fn walk(items: &[Inline], look: Look, links: &mut Vec<String>, out: &mut Vec<Spa
                     }
                     None => look,
                 };
-                walk(text, l, links, out, depth + 1);
+                walk(text, l, links, notes.as_deref_mut(), out, depth + 1);
             }
         }
     }
@@ -126,6 +151,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
             landscape: false,
             decors: Vec::new(),
             marker: None,
+            notes: Some(Vec::new()),
             stop: None,
             images: ImageStore::default(),
         }
@@ -238,7 +264,14 @@ impl<'s, 'f> Layouter<'s, 'f> {
             italic,
             ..Look::default()
         };
-        walk(items, look, &mut self.links, &mut out, 0);
+        walk(
+            items,
+            look,
+            &mut self.links,
+            self.notes.as_mut(),
+            &mut out,
+            0,
+        );
         out
     }
 
@@ -301,7 +334,11 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 self.gap(6.0);
             }
             Block::CodeBlock(t) => self.code(t, ctx),
-            Block::Table { header, rows, .. } => self.table(header, rows, ctx, depth),
+            Block::Table {
+                header,
+                rows,
+                align,
+            } => self.table(header, rows, align, ctx, depth),
             Block::Rule => {
                 self.ensure(8.0);
                 let y = self.y + 3.0;
@@ -353,6 +390,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 bold: false,
                 italic: false,
                 mono: false,
+                sup: false,
                 link: NO_LINK,
             }];
             let m = self.shaper.shape(&spans, BODY);
@@ -378,6 +416,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
             bold: false,
             italic: false,
             mono: true,
+            sup: false,
             link: NO_LINK,
         }];
         let para = self.shaper.shape(&spans, CODE);
@@ -506,6 +545,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 bold: false,
                 italic: false,
                 mono: false,
+                sup: false,
                 link: NO_LINK,
             }];
             let para = self.shaper.shape(&spans, 9.0);

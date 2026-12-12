@@ -2,10 +2,11 @@
 //! repeated on every page, and rows that only split when one is taller
 //! than a page.
 
+use super::align::column_aligns;
 use super::layout::{Ctx, Layouter};
 use super::page::{MARGIN, Op};
 use super::text::{Line, Para, break_lines, min_width, natural_width};
-use crate::worker::doc::Inlines;
+use crate::worker::doc::{Align, Inlines};
 
 /// Horizontal and vertical padding inside a cell.
 const HPAD: f32 = 4.0;
@@ -45,6 +46,7 @@ pub fn column_widths(natural: &[f32], min: &[f32], avail: f32) -> Vec<f32> {
 struct Row {
     cells: Vec<(Para, Vec<Line>)>,
     header: bool,
+    aligns: Vec<Align>,
 }
 
 impl Row {
@@ -75,7 +77,7 @@ impl Layouter<'_, '_> {
             .collect()
     }
 
-    fn wrap_row(paras: Vec<Para>, widths: &[f32], header: bool) -> Row {
+    fn wrap_row(paras: Vec<Para>, widths: &[f32], header: bool, aligns: &[Align]) -> Row {
         let cells = paras
             .into_iter()
             .zip(widths)
@@ -84,10 +86,21 @@ impl Layouter<'_, '_> {
                 (p, lines)
             })
             .collect();
-        Row { cells, header }
+        Row {
+            cells,
+            header,
+            aligns: aligns.to_vec(),
+        }
     }
 
-    pub fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>], ctx: Ctx, depth: usize) {
+    pub fn table(
+        &mut self,
+        header: &[Inlines],
+        rows: &[Vec<Inlines>],
+        align: &[Align],
+        ctx: Ctx,
+        depth: usize,
+    ) {
         let cols = rows
             .iter()
             .map(Vec::len)
@@ -97,6 +110,7 @@ impl Layouter<'_, '_> {
         if cols == 0 {
             return;
         }
+        let aligns = column_aligns(align, rows, cols);
         let size = if cols > 7 {
             8.0
         } else if cols > 4 {
@@ -137,7 +151,7 @@ impl Layouter<'_, '_> {
         }
         let x0 = if depth == 0 { MARGIN } else { ctx.x };
         let widths = column_widths(&natural, &min, avail.min(self.page_size().0 - x0 - MARGIN));
-        let head_row = Self::wrap_row(head, &widths, true);
+        let head_row = Self::wrap_row(head, &widths, true, &aligns);
         let head_h = head_row.height(lh);
         self.gap(4.0);
         let mut measured = measured.into_iter();
@@ -148,7 +162,7 @@ impl Layouter<'_, '_> {
             let paras = measured
                 .next()
                 .unwrap_or_else(|| self.shape_row(r, cols, false, size));
-            let row = Self::wrap_row(paras, &widths, false);
+            let row = Self::wrap_row(paras, &widths, false, &aligns);
             self.place_row(&row, &head_row, head_h, x0, &widths, lh, n == 0);
         }
         if rows.is_empty() {
@@ -204,7 +218,8 @@ impl Layouter<'_, '_> {
         let h = (to - from) as f32 * lh + 2.0 * VPAD;
         let top = self.y;
         let mut x = x0;
-        for ((para, lines), w) in row.cells.iter().zip(widths) {
+        for (i, ((para, lines), w)) in row.cells.iter().zip(widths).enumerate() {
+            let align = row.aligns.get(i).copied().unwrap_or_default();
             let page = self.page();
             if row.header {
                 page.back.push(Op::Rect {
@@ -228,7 +243,13 @@ impl Layouter<'_, '_> {
                 let size = para.glyphs.get(l.start).map_or(9.0, |g| g.size);
                 let base = top + VPAD + (k - from) as f32 * lh + lh * 0.5 + size * 0.33;
                 let glyphs = para.glyphs.get(l.start..l.end).unwrap_or_default().to_vec();
-                self.cell_line(x + HPAD, base, size, glyphs);
+                let free = (w - 2.0 * HPAD - l.width).max(0.0);
+                let dx = match align {
+                    Align::Right => free,
+                    Align::Center => free / 2.0,
+                    _ => 0.0,
+                };
+                self.cell_line(x + HPAD + dx, base, size, glyphs);
             }
             x += w;
         }

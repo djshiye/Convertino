@@ -23,7 +23,8 @@ mod txt_read;
 mod xml;
 
 pub(crate) use model::{
-    Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, xml_escape,
+    Align, Block, Document, Inline, Inlines, Picture, PictureKind, inline_text, safe_url,
+    xml_escape,
 };
 pub(crate) use picture::{MAX_PIXELS, fit_size, jpeg_info};
 pub(crate) use pkg::Pkg;
@@ -97,3 +98,5 @@ pub(crate) fn base64_for_tests(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_notes;

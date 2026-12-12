@@ -152,6 +152,7 @@ impl Layouter<'_, '_> {
                 bold: false,
                 italic: true,
                 mono: false,
+                sup: false,
                 link: NO_LINK,
             }];
             let para = self.shaper.shape(&spans, BODY);

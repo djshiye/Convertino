@@ -1,7 +1,7 @@
 //! The document model as a minimal, valid ODT package.
 
 use super::model::{
-    Block, Document, Inline, Inlines, Picture, safe_url, table_width, xml_clean, xml_escape,
+    Align, Block, Document, Inline, Inlines, Picture, safe_url, table_width, xml_clean, xml_escape,
 };
 use super::picture::{Media, fit_size, pixel_size};
 use super::pkg::Pkg;
@@ -73,6 +73,9 @@ fn auto_styles() -> String {
     s.push_str("<style:style style:name=\"Tbl\" style:family=\"table\"><style:table-properties style:width=\"16.6cm\" table:align=\"margins\" fo:margin-bottom=\"0.3cm\"/></style:style>");
     s.push_str("<style:style style:name=\"Cell\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.1cm\" fo:border=\"0.5pt solid #999999\"/></style:style>");
     s.push_str("<style:style style:name=\"CellH\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.1cm\" fo:border=\"0.5pt solid #999999\" fo:background-color=\"#f3f3f3\"/></style:style>");
+    for (name, a) in [("TL", "start"), ("TC", "center"), ("TR", "end")] {
+        s.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"paragraph\" style:parent-style-name=\"Table_20_Contents\"><style:paragraph-properties fo:text-align=\"{a}\"/></style:style>"));
+    }
     s.push_str("</office:automatic-styles>");
     s
 }
@@ -117,50 +120,73 @@ fn text(s: &str, out: &mut String) {
     flush(&mut spaces, out);
 }
 
-fn inlines(items: &[Inline], bits: u8, out: &mut String) {
-    let span = |bits: u8, out: &mut String, f: &mut dyn FnMut(&mut String)| {
-        if bits == 0 {
-            f(out);
-        } else {
-            out.push_str(&format!("<text:span text:style-name=\"S{bits}\">"));
-            f(out);
-            out.push_str("</text:span>");
-        }
-    };
-    for i in items {
-        match i {
-            Inline::Text(t) => span(bits, out, &mut |o| text(t, o)),
-            Inline::Strong(c) => inlines(c, bits | 1, out),
-            Inline::Emph(c) => inlines(c, bits | 2, out),
-            Inline::Code(t) => span(bits | 4, out, &mut |o| text(t, o)),
-            Inline::LineBreak => out.push_str("<text:line-break/>"),
-            Inline::Note(_) => {}
-            Inline::Link { text: t, url } => match safe_url(url) {
-                Some(u) => {
-                    out.push_str(&format!(
-                        "<text:a xlink:type=\"simple\" xlink:href=\"{}\" text:style-name=\"Internet_20_link\">",
-                        xml_escape(u)
-                    ));
-                    inlines(t, bits, out);
-                    out.push_str("</text:a>");
-                }
-                None => inlines(t, bits, out),
-            },
-        }
-    }
-}
-
 struct W {
     out: String,
     tables: usize,
     media: Media,
+    /// Footnotes written so far.
+    notes: usize,
+    /// Writing a footnote body, where notes cannot nest.
+    in_note: bool,
 }
 
 impl W {
+    /// Writes `f`'s output inside a span for `bits`, if any.
+    fn span(&mut self, bits: u8, f: impl FnOnce(&mut String)) {
+        if bits == 0 {
+            f(&mut self.out);
+        } else {
+            self.out
+                .push_str(&format!("<text:span text:style-name=\"S{bits}\">"));
+            f(&mut self.out);
+            self.out.push_str("</text:span>");
+        }
+    }
+
+    fn inlines(&mut self, items: &[Inline], bits: u8) {
+        for i in items {
+            match i {
+                Inline::Text(t) => self.span(bits, |o| text(t, o)),
+                Inline::Strong(c) => self.inlines(c, bits | 1),
+                Inline::Emph(c) => self.inlines(c, bits | 2),
+                Inline::Code(t) => self.span(bits | 4, |o| text(t, o)),
+                Inline::LineBreak => self.out.push_str("<text:line-break/>"),
+                Inline::Note(b) => {
+                    if self.in_note || self.notes >= 10_000 {
+                        continue;
+                    }
+                    self.notes += 1;
+                    let n = self.notes;
+                    self.out.push_str(&format!(
+                        "<text:note text:id=\"ftn{n}\" text:note-class=\"footnote\"><text:note-citation>{n}</text:note-citation><text:note-body>"
+                    ));
+                    self.in_note = true;
+                    if b.is_empty() {
+                        self.out.push_str("<text:p text:style-name=\"Standard\"/>");
+                    }
+                    self.blocks(b, false);
+                    self.in_note = false;
+                    self.out.push_str("</text:note-body></text:note>");
+                }
+                Inline::Link { text: t, url } => match safe_url(url) {
+                    Some(u) => {
+                        self.out.push_str(&format!(
+                            "<text:a xlink:type=\"simple\" xlink:href=\"{}\" text:style-name=\"Internet_20_link\">",
+                            xml_escape(u)
+                        ));
+                        self.inlines(t, bits);
+                        self.out.push_str("</text:a>");
+                    }
+                    None => self.inlines(t, bits),
+                },
+            }
+        }
+    }
+
     fn para(&mut self, style: &str, items: &[Inline], bits: u8) {
         self.out
             .push_str(&format!("<text:p text:style-name=\"{style}\">"));
-        inlines(items, bits, &mut self.out);
+        self.inlines(items, bits);
         self.out.push_str("</text:p>");
     }
 
@@ -173,7 +199,7 @@ impl W {
                     self.out.push_str(&format!(
                         "<text:h text:style-name=\"Heading_20_{n}\" text:outline-level=\"{n}\">"
                     ));
-                    inlines(i, 0, &mut self.out);
+                    self.inlines(i, 0);
                     self.out.push_str("</text:h>");
                 }
                 Block::Paragraph(i) => self.para(para_style, i, 0),
@@ -195,7 +221,11 @@ impl W {
                     self.para("Preformatted_20_Text", &[Inline::Text(t.clone())], 0);
                 }
                 Block::Quote(c) => self.blocks(c, true),
-                Block::Table { header, rows, .. } => self.table(header, rows),
+                Block::Table {
+                    header,
+                    rows,
+                    align,
+                } => self.table(header, rows, align),
                 Block::Rule => self
                     .out
                     .push_str("<text:p text:style-name=\"Horizontal_20_Line\"/>"),
@@ -233,7 +263,7 @@ impl W {
         true
     }
 
-    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>]) {
+    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>], align: &[Align]) {
         self.tables += 1;
         let width = table_width(header, rows).max(1);
         self.out.push_str(&format!(
@@ -255,7 +285,13 @@ impl W {
                 self.out.push_str(&format!(
                     "<table:table-cell table:style-name=\"{style}\" office:value-type=\"string\">"
                 ));
-                self.para("Table_20_Contents", cell, u8::from(n == 0));
+                let para = match align.get(c) {
+                    Some(Align::Left) => "TL",
+                    Some(Align::Center) => "TC",
+                    Some(Align::Right) => "TR",
+                    _ => "Table_20_Contents",
+                };
+                self.para(para, cell, u8::from(n == 0));
                 self.out.push_str("</table:table-cell>");
             }
             self.out.push_str("</table:table-row>");
@@ -273,6 +309,8 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
         out: String::new(),
         tables: 0,
         media: Media::default(),
+        notes: 0,
+        in_note: false,
     };
     w.blocks(&doc.blocks, false);
     let content = format!(

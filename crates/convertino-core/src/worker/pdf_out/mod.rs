@@ -5,6 +5,7 @@
 //! written as numbers and links as escaped strings, so nothing a document
 //! says can alter the PDF's structure.
 
+mod align;
 mod emit;
 mod fonts;
 mod image;
@@ -39,7 +40,8 @@ fn chars_inline(items: &[Inline], out: &mut BTreeSet<char>) {
             Inline::Text(t) | Inline::Code(t) => out.extend(t.chars()),
             Inline::Strong(c) | Inline::Emph(c) => chars_inline(c, out),
             Inline::Link { text, .. } => chars_inline(text, out),
-            Inline::LineBreak | Inline::Note(_) => {}
+            Inline::Note(b) => chars_blocks(b, out),
+            Inline::LineBreak => {}
         }
     }
 }
@@ -64,7 +66,9 @@ fn chars_blocks(blocks: &[Block], out: &mut BTreeSet<char>) {
 
 /// [`render`] with the font folders given.
 pub fn render_with(doc: &Document, dirs: &[&str]) -> Result<Vec<u8>, WorkerError> {
-    let mut chars: BTreeSet<char> = "0123456789 /.\u{2022}\u{25e6}\u{25aa}[]".chars().collect();
+    let mut chars: BTreeSet<char> = "0123456789 /.\u{2022}\u{25e6}\u{25aa}[]Notes"
+        .chars()
+        .collect();
     chars_blocks(&doc.blocks, &mut chars);
     let set = FontSet::find(dirs, &chars).ok_or(WorkerError::NoFonts)?;
     let mut shaper = Shaper::new(&set).ok_or(WorkerError::Failed)?;
@@ -74,6 +78,15 @@ pub fn render_with(doc: &Document, dirs: &[&str]) -> Result<Vec<u8>, WorkerError
         w: Layouter::full_width(false),
     };
     lay.blocks(&doc.blocks, ctx, 0);
+    // Footnotes become a numbered list of notes after the text.
+    if let Some(notes) = lay.notes.take().filter(|n| !n.is_empty()) {
+        let title = vec![Inline::Text("Notes".to_owned())];
+        let list = Block::List {
+            ordered: true,
+            items: notes,
+        };
+        lay.blocks(&[Block::Heading(2, title), list], ctx, 0);
+    }
     if lay.stop == Some(Stop::TooManyPages) {
         return Err(WorkerError::TooLarge);
     }

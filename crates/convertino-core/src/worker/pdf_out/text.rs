@@ -17,6 +17,8 @@ pub struct Span {
     pub bold: bool,
     pub italic: bool,
     pub mono: bool,
+    /// Raised and small, like a footnote marker.
+    pub sup: bool,
     /// Index of the link target, or [`NO_LINK`].
     pub link: u32,
 }
@@ -200,6 +202,8 @@ impl<'a> Shaper<'a> {
         } else {
             size
         };
+        let rise = if span.sup { size * 0.36 } else { 0.0 };
+        let size = if span.sup { size * 0.65 } else { size };
         let scale = size / f32::from(file.info.units_per_em.max(1));
         let infos = buf.glyph_infos();
         let out_pos = buf.glyph_positions();
@@ -223,7 +227,7 @@ impl<'a> Shaper<'a> {
                 gid: info.glyph_id as u16,
                 adv: pos.x_advance as f32 * scale,
                 dx: pos.x_offset as f32 * scale,
-                dy: pos.y_offset as f32 * scale,
+                dy: pos.y_offset as f32 * scale + rise,
                 size,
                 link: span.link,
                 chars: chars_of(para.text.get(start..a + next).unwrap_or_default()),

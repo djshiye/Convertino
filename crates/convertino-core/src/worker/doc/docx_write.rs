@@ -1,7 +1,8 @@
 //! The document model as a minimal, valid DOCX package.
 
 use super::model::{
-    Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, table_width, xml_escape,
+    Align, Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, table_width,
+    xml_escape,
 };
 use super::picture::{Media, fit_size, pixel_size};
 use super::pkg::Pkg;
@@ -44,6 +45,8 @@ fn styles() -> String {
     s.push_str("<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"BBBBBB\"/></w:pBdr></w:pPr><w:rPr><w:i/><w:color w:val=\"555555\"/></w:rPr></w:style>");
     s.push_str("<w:style w:type=\"paragraph\" w:styleId=\"Code\"><w:name w:val=\"Code\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F3F3F3\"/><w:spacing w:after=\"140\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/><w:sz w:val=\"20\"/></w:rPr></w:style>");
     s.push_str("<w:style w:type=\"character\" w:styleId=\"CodeChar\"><w:name w:val=\"Code Char\"/><w:rPr><w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/><w:sz w:val=\"20\"/></w:rPr></w:style>");
+    s.push_str("<w:style w:type=\"paragraph\" w:styleId=\"FootnoteText\"><w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"60\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:sz w:val=\"20\"/></w:rPr></w:style>");
+    s.push_str("<w:style w:type=\"character\" w:styleId=\"FootnoteReference\"><w:name w:val=\"footnote reference\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>");
     s.push_str("<w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:rPr><w:color w:val=\"1C5FB5\"/><w:u w:val=\"single\"/></w:rPr></w:style>");
     s.push_str("<w:style w:type=\"table\" w:styleId=\"TableGrid\"><w:name w:val=\"Table Grid\"/><w:basedOn w:val=\"TableNormal\"/><w:tblPr><w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/></w:tblBorders><w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>");
     s.push_str("<w:style w:type=\"table\" w:default=\"1\" w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/><w:tblPr><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>");
@@ -105,6 +108,10 @@ struct W {
     media: Media,
     /// Pictures written, for unique drawing ids.
     drawings: usize,
+    /// Footnote bodies, numbered from 1 in order of appearance.
+    notes: Vec<Vec<Block>>,
+    /// Writing a footnote body: links and inner notes are plain text.
+    in_note: bool,
 }
 
 impl W {
@@ -152,9 +159,17 @@ impl W {
                 Inline::Emph(c) => self.inlines(c, Fmt { italic: true, ..f }),
                 Inline::Code(t) => self.run(t, Fmt { code: true, ..f }),
                 Inline::LineBreak => self.out.push_str("<w:r><w:br/></w:r>"),
-                Inline::Note(_) => {}
+                Inline::Note(b) => {
+                    if !self.in_note && self.notes.len() < 10_000 {
+                        self.notes.push(b.clone());
+                        self.out.push_str(&format!(
+                            "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"{}\"/></w:r>",
+                            self.notes.len()
+                        ));
+                    }
+                }
                 Inline::Link { text, url } => match safe_url(url) {
-                    Some(u) => {
+                    Some(u) if !self.in_note => {
                         self.links.push(u.to_owned());
                         let id = self.links.len() + 2;
                         self.out
@@ -162,7 +177,7 @@ impl W {
                         self.inlines(text, Fmt { link: true, ..f });
                         self.out.push_str("</w:hyperlink>");
                     }
-                    None => self.inlines(text, f),
+                    _ => self.inlines(text, f),
                 },
             }
         }
@@ -196,7 +211,11 @@ impl W {
                     self.para(&format!("<w:pStyle w:val=\"Code\"/>{ind}"), &items, Fmt::default());
                 }
                 Block::Quote(c) => self.quote(c, indent),
-                Block::Table { header, rows, .. } => self.table(header, rows),
+                Block::Table {
+                    header,
+                    rows,
+                    align,
+                } => self.table(header, rows, align),
                 Block::Rule => self.out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"999999\"/></w:pBdr></w:pPr></w:p>"),
                 Block::Image(p) => {
                     if !self.picture(p, &ind, indent) {
@@ -278,7 +297,7 @@ impl W {
         }
     }
 
-    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>]) {
+    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>], align: &[Align]) {
         let width = table_width(header, rows).max(1);
         self.out.push_str("<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
         let col = 9000 / width;
@@ -300,8 +319,14 @@ impl W {
                 self.out.push_str(&format!(
                     "<w:tc><w:tcPr><w:tcW w:w=\"{col}\" w:type=\"dxa\"/></w:tcPr>"
                 ));
+                let jc = match align.get(c) {
+                    Some(Align::Left) => "<w:jc w:val=\"left\"/>",
+                    Some(Align::Center) => "<w:jc w:val=\"center\"/>",
+                    Some(Align::Right) => "<w:jc w:val=\"right\"/>",
+                    _ => "",
+                };
                 self.para(
-                    "",
+                    jc,
                     cell,
                     Fmt {
                         bold: n == 0,
@@ -317,10 +342,48 @@ impl W {
     }
 }
 
+const SETTINGS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr></w:settings>";
+
+/// The footnotes part: the two separator notes, then one per note.
+fn footnotes_part(w: &mut W) -> Option<String> {
+    if w.notes.is_empty() {
+        return None;
+    }
+    let mut s = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:footnotes {NS}><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"
+    );
+    const REF: &str = "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>";
+    let notes = std::mem::take(&mut w.notes);
+    w.in_note = true;
+    for (n, blocks) in notes.iter().enumerate() {
+        let outer = std::mem::take(&mut w.out);
+        w.blocks(blocks, 0);
+        let body = std::mem::replace(&mut w.out, outer);
+        let body = if let Some(rest) = body.strip_prefix("<w:p><w:pPr>") {
+            // Keep the paragraph's own properties; the number goes first.
+            format!(
+                "<w:p><w:pPr>{}",
+                rest.replacen("</w:pPr>", &format!("</w:pPr>{REF}"), 1)
+            )
+        } else if let Some(rest) = body.strip_prefix("<w:p>") {
+            format!("<w:p>{REF}{rest}")
+        } else {
+            format!("<w:p>{REF}</w:p>{body}")
+        };
+        s.push_str(&format!(
+            "<w:footnote w:id=\"{}\">{body}</w:footnote>",
+            n + 1
+        ));
+    }
+    s.push_str("</w:footnotes>");
+    Some(s)
+}
+
 /// Writes the document as a DOCX file.
 pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
     let mut w = W::default();
     w.blocks(&doc.blocks, 0);
+    let footnotes = footnotes_part(&mut w);
     let mut rels = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>",
     );
@@ -329,6 +392,9 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
     }
     for (n, kind, _) in w.media.files() {
         rels.push_str(&format!("<Relationship Id=\"rIdImg{n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{}\"/>", Media::name(n, kind)));
+    }
+    if footnotes.is_some() {
+        rels.push_str("<Relationship Id=\"rIdFn\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/><Relationship Id=\"rIdSet\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>");
     }
     rels.push_str("</Relationships>");
     let document = format!(
@@ -357,12 +423,22 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
         &format!("{defaults}<Default Extension=\"xml\""),
         1,
     );
+    if footnotes.is_some() {
+        types = types.replace(
+            "</Types>",
+            "<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/><Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/></Types>",
+        );
+    }
     pkg.add("[Content_Types].xml", &types)?;
     pkg.add("_rels/.rels", ROOT_RELS)?;
     pkg.add("word/document.xml", &document)?;
     pkg.add("word/_rels/document.xml.rels", &rels)?;
     pkg.add("word/styles.xml", &styles())?;
     pkg.add("word/numbering.xml", &numbering(w.ordered_lists))?;
+    if let Some(x) = &footnotes {
+        pkg.add("word/footnotes.xml", x)?;
+        pkg.add("word/settings.xml", SETTINGS)?;
+    }
     pkg.add("docProps/core.xml", &core)?;
     for (n, kind, bytes) in w.media.files() {
         pkg.add_bytes(&format!("word/media/{}", Media::name(n, kind)), bytes)?;
