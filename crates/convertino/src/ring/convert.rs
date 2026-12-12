@@ -385,9 +385,13 @@ impl Ring {
         }
         let due = {
             let s = self.0.state.borrow();
+            // The job's start counts as an announcement, so a quick job
+            // says nothing until it is done.
             match s.last_announced {
                 Some((q, t)) => q != quarter && t.elapsed() >= Duration::from_secs(2),
-                None => true,
+                None => s
+                    .started
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2)),
             }
         };
         if due {
@@ -421,7 +425,7 @@ impl Ring {
             self.focus_default();
             let (title, sub) = success_text(&self.0.state.borrow(), &self.downloads());
             self.announce(
-                &format!("Converted. {title} {}. Open button.", sub.to_lowercase()),
+                &format!("Converted. {title} {}. Open button.", spoken(&sub)),
                 true,
             );
             if !visible {
@@ -463,5 +467,30 @@ impl Ring {
         if let Some(t) = self.0.state.borrow().cancel.as_ref() {
             t.cancel();
         }
+    }
+}
+
+/// The success line as Orca should say it: "Saved in Downloads · 20 KB"
+/// becomes "saved in Downloads, 20 KB" (folder names keep their case).
+fn spoken(line: &str) -> String {
+    let line = line.replace(" · ", ", ");
+    let mut chars = line.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().chain(chars).collect(),
+        None => line,
+    }
+}
+
+#[cfg(test)]
+mod spoken_tests {
+    use super::spoken;
+
+    #[test]
+    fn success_line_reads_well() {
+        assert_eq!(
+            spoken("Saved in Downloads · 20 KB"),
+            "saved in Downloads, 20 KB"
+        );
+        assert_eq!(spoken(""), "");
     }
 }
