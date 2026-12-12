@@ -7,6 +7,7 @@
 //! nothing outside the input is read.
 
 mod builder;
+mod docx_parts;
 mod docx_read;
 mod docx_write;
 mod html_read;
