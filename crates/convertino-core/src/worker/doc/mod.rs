@@ -114,6 +114,8 @@ pub(crate) fn base64_for_tests(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_breaks;
+#[cfg(test)]
 mod tests_notes;
 #[cfg(test)]
 mod tests_span;

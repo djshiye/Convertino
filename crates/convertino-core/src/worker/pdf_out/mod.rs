@@ -61,7 +61,7 @@ fn chars_blocks(blocks: &[Block], out: &mut BTreeSet<char>) {
                     chars_inline(cell, out);
                 }
             }
-            Block::Rule => {}
+            Block::Rule | Block::PageBreak => {}
         }
     }
 }

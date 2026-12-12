@@ -101,7 +101,7 @@ struct Cx<'a> {
 }
 
 fn blocks<'a>(bs: &'a [Block], out: &mut Vec<String>, cx: &mut Cx<'a>) {
-    for b in bs {
+    for b in bs.iter().filter(|b| !matches!(b, Block::PageBreak)) {
         out.push(block(b, cx));
     }
 }
@@ -194,6 +194,8 @@ fn block<'a>(b: &'a Block, cx: &mut Cx<'a>) -> String {
             out.join("\n")
         }
         Block::Rule => "---".to_owned(),
+        // Markdown has no page breaks; nothing is written.
+        Block::PageBreak => String::new(),
         Block::Image(p) => image(p, cx),
     }
 }

@@ -51,6 +51,8 @@ pub enum Block {
     Rule,
     /// A picture.
     Image(Picture),
+    /// An explicit page break; the next block starts a new page.
+    PageBreak,
 }
 
 /// A merged table cell: starts at `row` (0 is the header, 1 the first of
@@ -263,7 +265,7 @@ pub fn block_text(b: &Block) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n"),
-        Block::Rule => String::new(),
+        Block::Rule | Block::PageBreak => String::new(),
     }
 }
 

@@ -78,6 +78,7 @@ fn auto_styles() -> String {
     for (name, a) in [("TL", "start"), ("TC", "center"), ("TR", "end")] {
         s.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"paragraph\" style:parent-style-name=\"Table_20_Contents\"><style:paragraph-properties fo:text-align=\"{a}\"/></style:style>"));
     }
+    s.push_str("<style:style style:name=\"PB\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:break-before=\"page\"/></style:style>");
     s.push_str("</office:automatic-styles>");
     s
 }
@@ -229,6 +230,7 @@ impl W {
                     align,
                     spans,
                 } => self.table(header, rows, align, spans),
+                Block::PageBreak => self.out.push_str("<text:p text:style-name=\"PB\"/>"),
                 Block::Rule => self
                     .out
                     .push_str("<text:p text:style-name=\"Horizontal_20_Line\"/>"),

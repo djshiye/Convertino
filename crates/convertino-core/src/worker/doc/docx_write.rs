@@ -218,6 +218,7 @@ impl W {
                     align,
                     spans,
                 } => self.table(header, rows, align, spans),
+                Block::PageBreak => self.out.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"),
                 Block::Rule => self.out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"999999\"/></w:pBdr></w:pPr></w:p>"),
                 Block::Image(p) => {
                     if !self.picture(p, &ind, indent) {

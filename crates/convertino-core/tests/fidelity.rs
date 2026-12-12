@@ -508,3 +508,83 @@ fn merged_cells_span_in_the_output() {
         h[2]
     );
 }
+
+#[test]
+fn page_breaks_are_honoured() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fidelity("lo.docx");
+    // One explicit break (and no hint-only `lastRenderedPageBreak`): two pages.
+    let xml = zip_part(&src, "word/document.xml");
+    let breaks = xml.matches("<w:br w:type=\"page\"/>").count();
+    assert_eq!(breaks, 1, "fixture changed");
+    let pdf = convert("docx", "pdf", &src, dir.path());
+    assert_eq!(common::pdf_page_count(&pdf), breaks + 1);
+    if !poppler() {
+        return;
+    }
+    let page = |n: &str| {
+        let o = Command::new("pdftotext")
+            .args(["-f", n, "-l", n])
+            .arg(&pdf)
+            .arg("-")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert!(page("2").contains("Page two text"), "{}", page("2"));
+    assert!(!page("1").contains("Page two text"), "{}", page("1"));
+    assert!(page("1").contains("Para with"), "{}", page("1"));
+
+    // The break survives DOCX → ODT → DOCX.
+    let odt = convert("docx", "odt", &src, dir.path());
+    let back = convert("odt", "docx", &odt, dir.path());
+    assert!(zip_part(&back, "word/document.xml").contains("w:type=\"page\""));
+}
+
+#[test]
+fn pdf_to_docx_keeps_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fidelity("rich.docx");
+    let pdf = convert("docx", "pdf", &src, dir.path());
+    let images = pdf_pictures(&pdf);
+    assert!(images > 0);
+    let docx = convert("pdf", "docx", &pdf, dir.path());
+    let media = zip_names(&docx)
+        .iter()
+        .filter(|n| n.starts_with("word/media/"))
+        .count();
+    assert_eq!(media, images, "pictures in the PDF and in the DOCX");
+}
+
+/// A run of 8+ decimals after a digit: binary float noise like 0.30000000000000004.
+fn float_noise(text: &str) -> Option<&str> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find(|t| {
+            t.split_once('.')
+                .is_some_and(|(i, f)| !i.is_empty() && f.len() >= 8)
+        })
+}
+
+#[test]
+fn numbers_have_no_float_artefacts() {
+    let dir = tempfile::tempdir().unwrap();
+    for (from, name) in [("xlsx", "book.xlsx"), ("ods", "book.ods")] {
+        let csv = convert(from, "csv", &fidelity(name), dir.path());
+        let files: Vec<PathBuf> = if csv.is_dir() {
+            std::fs::read_dir(&csv)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect()
+        } else {
+            vec![csv]
+        };
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            assert_eq!(float_noise(&text), None, "{name} → CSV {f:?}");
+        }
+        if poppler() {
+            let text = pdftotext(&convert(from, "pdf", &fidelity(name), dir.path()));
+            assert_eq!(float_noise(&text), None, "{name} → PDF");
+        }
+    }
+}

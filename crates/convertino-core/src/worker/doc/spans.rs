@@ -211,3 +211,26 @@ pub fn expand_row(
     }
     (out, out_aligns)
 }
+
+/// Each column's most common stated alignment; `Default` when the unstated
+/// cells outnumber every stated kind.
+pub fn usual_aligns(rows: &[Vec<Align>]) -> Vec<Align> {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out: Vec<Align> = (0..width)
+        .map(|c| {
+            let count = |a: Align| rows.iter().filter(|r| r.get(c) == Some(&a)).count();
+            let mut best = (Align::Default, count(Align::Default));
+            for a in [Align::Left, Align::Center, Align::Right] {
+                let n = count(a);
+                if n > 0 && n >= best.1 {
+                    best = (a, n);
+                }
+            }
+            best.0
+        })
+        .collect();
+    while out.last() == Some(&Align::Default) {
+        out.pop();
+    }
+    out
+}

@@ -61,6 +61,8 @@ pub struct Layouter<'s, 'f> {
     pub y: f32,
     gap: f32,
     landscape: bool,
+    /// A page break was met; the next content starts a fresh page.
+    pending_break: bool,
     decors: Vec<Decor>,
     marker: Option<(Vec<Glyph>, f32)>,
     /// Footnote bodies met so far, in order. `None` once they are being
@@ -149,6 +151,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
             y: MARGIN,
             gap: 0.0,
             landscape: false,
+            pending_break: false,
             decors: Vec::new(),
             marker: None,
             notes: Some(Vec::new()),
@@ -292,7 +295,12 @@ impl<'s, 'f> Layouter<'s, 'f> {
         if depth > MAX_DEPTH {
             return;
         }
+        if self.pending_break && !matches!(b, Block::PageBreak) {
+            self.pending_break = false;
+            self.next_page();
+        }
         match b {
+            Block::PageBreak => self.pending_break = true,
             Block::Heading(l, inl) => {
                 let size = HEADING
                     .get(usize::from(*l).saturating_sub(1))

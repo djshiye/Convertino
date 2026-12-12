@@ -35,6 +35,7 @@ fn kinds(doc: &Document) -> Vec<&'static str> {
             Block::Table { .. } => "table",
             Block::Rule => "rule",
             Block::Image(_) => "img",
+            Block::PageBreak => "break",
         })
         .collect()
 }

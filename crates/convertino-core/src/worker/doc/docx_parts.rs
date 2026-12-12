@@ -1,7 +1,7 @@
 //! DOCX package parts: styles, numbering, relationships, and the details
 //! of a picture while its `w:drawing` streams by.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::picture::css_points;
 use super::xml::{Elem, Ev, parse};
@@ -31,6 +31,25 @@ pub(super) fn styles(xml: &str) -> Result<HashMap<String, u8>, WorkerError> {
         _ => {}
     })?;
     Ok(map)
+}
+
+/// Ids of the styles whose paragraphs start a new page.
+pub(super) fn break_styles(xml: &str) -> Result<HashSet<String>, WorkerError> {
+    let mut set = HashSet::new();
+    let mut id = None;
+    parse(xml, |ev| match ev {
+        Ev::Start(e) if e.name == "style" => id = e.attr("styleId").map(str::to_owned),
+        Ev::End(name) if name == "style" => id = None,
+        Ev::Start(e) if e.name == "pageBreakBefore" => {
+            if let Some(i) = &id
+                && !matches!(e.attr("val"), Some("0" | "false" | "off"))
+            {
+                set.insert(i.clone());
+            }
+        }
+        _ => {}
+    })?;
+    Ok(set)
 }
 
 /// Whether each numbering id is a numbered (not bulleted) list at a level.

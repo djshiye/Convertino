@@ -5,7 +5,7 @@ use super::model::{
     Align, Block, Document, Inline, Inlines, MAX_DEPTH, Picture, blocks_to_inlines,
 };
 use super::picture::Budget;
-use super::spans::{CellSpec, MAX_COLS, VMerge, expand_row, resolve};
+use super::spans::{CellSpec, MAX_COLS, VMerge, expand_row, resolve, usual_aligns};
 
 /// Most footnotes one document keeps.
 pub const MAX_NOTES: usize = 10_000;
@@ -116,29 +116,6 @@ impl Default for Builder {
             notes: 0,
         }
     }
-}
-
-/// Each column's most common stated alignment; `Default` when the unstated
-/// cells outnumber every stated kind.
-fn usual_aligns(rows: &[Vec<Align>]) -> Vec<Align> {
-    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut out: Vec<Align> = (0..width)
-        .map(|c| {
-            let count = |a: Align| rows.iter().filter(|r| r.get(c) == Some(&a)).count();
-            let mut best = (Align::Default, count(Align::Default));
-            for a in [Align::Left, Align::Center, Align::Right] {
-                let n = count(a);
-                if n > 0 && n >= best.1 {
-                    best = (a, n);
-                }
-            }
-            best.0
-        })
-        .collect();
-    while out.last() == Some(&Align::Default) {
-        out.pop();
-    }
-    out
 }
 
 /// Trims whitespace and line breaks from both ends of inline content.
@@ -485,6 +462,11 @@ impl Builder {
     /// Adds a horizontal rule.
     pub fn rule(&mut self) {
         self.push_block(Block::Rule);
+    }
+
+    /// Adds an explicit page break.
+    pub fn page_break(&mut self) {
+        self.push_block(Block::PageBreak);
     }
 
     /// Adds a picture's description.
