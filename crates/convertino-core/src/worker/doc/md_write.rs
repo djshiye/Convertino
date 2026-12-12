@@ -1,6 +1,10 @@
 //! The document model as GitHub-flavoured Markdown.
 
-use super::model::{Block, Document, Inline, Inlines, safe_url};
+use super::model::{Align, Block, Document, Inline, Inlines, safe_url};
+
+/// Footnotes met so far, in order; each is written once, at the end.
+#[derive(Default)]
+struct Notes<'a>(Vec<&'a [Block]>);
 
 /// Escapes text so Markdown shows it as written.
 fn escape(s: &str) -> String {
@@ -45,13 +49,13 @@ fn code_span(t: &str) -> String {
     format!("{fence}{pad}{}{pad}{fence}", t.replace('\n', " "))
 }
 
-fn inlines(items: &[Inline]) -> String {
+fn inlines<'a>(items: &'a [Inline], cx: &mut Notes<'a>) -> String {
     let mut s = String::new();
     for i in items {
         match i {
             Inline::Text(t) => s.push_str(&escape(t)),
-            Inline::Strong(c) => wrap(&mut s, "**", &inlines(c)),
-            Inline::Emph(c) => wrap(&mut s, "*", &inlines(c)),
+            Inline::Strong(c) => wrap(&mut s, "**", &inlines(c, cx)),
+            Inline::Emph(c) => wrap(&mut s, "*", &inlines(c, cx)),
             Inline::Code(t) => s.push_str(&code_span(t)),
             Inline::Link { text, url } => match safe_url(url) {
                 Some(u) => {
@@ -59,12 +63,15 @@ fn inlines(items: &[Inline]) -> String {
                         .replace('(', "%28")
                         .replace(')', "%29")
                         .replace('<', "%3C");
-                    s.push_str(&format!("[{}]({u})", inlines(text)));
+                    s.push_str(&format!("[{}]({u})", inlines(text, cx)));
                 }
-                None => s.push_str(&inlines(text)),
+                None => s.push_str(&inlines(text, cx)),
             },
             Inline::LineBreak => s.push_str("  \n"),
-            Inline::Note(_) => {}
+            Inline::Note(b) => {
+                cx.0.push(b);
+                s.push_str(&format!("[^{}]", cx.0.len()));
+            }
         }
     }
     s
@@ -82,13 +89,13 @@ fn wrap(out: &mut String, mark: &str, inner: &str) {
     out.push_str(&format!("{lead}{mark}{core}{mark}{trail}"));
 }
 
-fn cell(c: &Inlines) -> String {
-    inlines(c).replace("  \n", "<br>").replace('\n', " ")
+fn cell<'a>(c: &'a Inlines, cx: &mut Notes<'a>) -> String {
+    inlines(c, cx).replace("  \n", "<br>").replace('\n', " ")
 }
 
-fn blocks(bs: &[Block], out: &mut Vec<String>) {
+fn blocks<'a>(bs: &'a [Block], out: &mut Vec<String>, cx: &mut Notes<'a>) {
     for b in bs {
-        out.push(block(b));
+        out.push(block(b, cx));
     }
 }
 
@@ -107,14 +114,14 @@ fn prefix_lines(text: &str, first: &str, rest: &str) -> String {
         .join("\n")
 }
 
-fn block(b: &Block) -> String {
+fn block<'a>(b: &'a Block, cx: &mut Notes<'a>) -> String {
     match b {
         Block::Heading(l, i) => format!(
             "{} {}",
             "#".repeat(usize::from(*l).clamp(1, 6)),
-            inlines(i).replace("  \n", " ").replace('\n', " ")
+            inlines(i, cx).replace("  \n", " ").replace('\n', " ")
         ),
-        Block::Paragraph(i) => escape_line_start(inlines(i)),
+        Block::Paragraph(i) => escape_line_start(inlines(i, cx)),
         Block::List { ordered, items } => {
             let mut parts = Vec::new();
             for (n, item) in items.iter().enumerate() {
@@ -128,7 +135,7 @@ fn block(b: &Block) -> String {
                             "\n\n"
                         });
                     }
-                    body.push_str(&block(b));
+                    body.push_str(&block(b, cx));
                 }
                 let marker = if *ordered {
                     format!("{}. ", n + 1)
@@ -151,20 +158,30 @@ fn block(b: &Block) -> String {
         }
         Block::Quote(c) => {
             let mut inner = Vec::new();
-            blocks(c, &mut inner);
+            blocks(c, &mut inner, cx);
             prefix_lines(&inner.join("\n\n"), "> ", "> ")
         }
-        Block::Table { header, rows, .. } => {
+        Block::Table {
+            header,
+            rows,
+            align,
+        } => {
             let width = super::model::table_width(header, rows).max(1);
-            let line = |r: &[Inlines]| {
-                let mut cells: Vec<String> = r.iter().map(cell).collect();
+            let mut line = |r: &'a [Inlines]| {
+                let mut cells: Vec<String> = r.iter().map(|c| cell(c, cx)).collect();
                 cells.resize(width, String::new());
                 format!("| {} |", cells.join(" | "))
             };
-            let mut out = vec![
-                line(header),
-                format!("|{}|", vec![" --- "; width].join("|")),
-            ];
+            let mut out = vec![line(header)];
+            let rule: Vec<&str> = (0..width)
+                .map(|c| match align.get(c) {
+                    Some(Align::Left) => " :--- ",
+                    Some(Align::Center) => " :---: ",
+                    Some(Align::Right) => " ---: ",
+                    _ => " --- ",
+                })
+                .collect();
+            out.push(format!("|{}|", rule.join("|")));
             out.extend(rows.iter().map(|r| line(r)));
             out.join("\n")
         }
@@ -176,7 +193,14 @@ fn block(b: &Block) -> String {
 /// Writes the document as Markdown.
 pub fn write(doc: &Document) -> String {
     let mut parts = Vec::new();
-    blocks(&doc.blocks, &mut parts);
+    let mut cx = Notes::default();
+    blocks(&doc.blocks, &mut parts, &mut cx);
+    // Note text may itself hold notes; those are left out.
+    for (n, note) in cx.0.iter().enumerate() {
+        let mut inner = Vec::new();
+        blocks(note, &mut inner, &mut Notes::default());
+        parts.push(prefix_lines(&inner.join("\n\n"), &format!("[^{}]: ", n + 1), "    "));
+    }
     let mut s = parts.join("\n\n");
     s.push('\n');
     s
