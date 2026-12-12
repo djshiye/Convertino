@@ -1,0 +1,74 @@
+name: CI
+
+# Frugal by design: one Linux job, only for pull requests and pushes to main,
+# skipped for docs-only changes, and superseded runs are cancelled.
+on:
+  pull_request:
+    paths-ignore: ["docs/**", "**.md"]
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DENY_VERSION: "0.22.3"
+  CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+  CARGO_LLVM_COV_VERSION: "0.9.4"
+  CARGO_LLVM_COV_SHA256: "bbb821cd0a04d712d80a667724b86139373fdf534e51cdbf158ece6d90613267"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and conversion tools
+        run: |
+          # The package list is shared with the README: build-aux/deps.sh.
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            $(build-aux/deps.sh ubuntu)
+          # No sysctl here: stock Ubuntu 24.04 blocks unprivileged user
+          # namespaces, so Bubblewrap is refused and the app falls back to
+          # Landlock + seccomp, as it would on a user's desktop.
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked --features convertino/screenshots -- -D warnings
+
+      - name: Test, with line coverage (checksum-verified cargo-llvm-cov)
+        run: |
+          rustup component add llvm-tools-preview
+          name="cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL -o cov.tgz "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/${name}"
+          echo "${CARGO_LLVM_COV_SHA256}  cov.tgz" | sha256sum -c -
+          tar xzf cov.tgz -C "$HOME/.cargo/bin" cargo-llvm-cov
+          cargo llvm-cov --workspace --locked --summary-only \
+            --ignore-filename-regex 'crates/convertino/' --fail-under-lines 80
+
+      - name: Desktop file and metainfo
+        run: |
+          desktop-file-validate data/io.github.djshiye.Convertino.desktop
+          appstreamcli validate --no-net data/io.github.djshiye.Convertino.metainfo.xml
+
+      - name: Dependency audit (cargo deny, checksum verified)
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL -o deny.tgz "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  deny.tgz" | sha256sum -c -
+          tar xzf deny.tgz
+          "./${name}/cargo-deny" --log-level error check

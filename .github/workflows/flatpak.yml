@@ -1,0 +1,75 @@
+name: Flatpak
+
+# Builds the Flatpak and runs the Flathub linter. This is the slow job, so it
+# runs only when something that goes into the package changes, or by hand.
+# Superseded runs are cancelled, and the build state is cached, so a change
+# to the app alone does not rebuild FFmpeg and the other libraries.
+on:
+  pull_request:
+    paths:
+      - "build-aux/**"
+      - "data/**"
+      - "Cargo.lock"
+      - "crates/**"
+      - ".github/workflows/flatpak.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  APP_MANIFEST: build-aux/io.github.djshiye.Convertino.yaml
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Move the Flatpak system folder off the overlay
+        # The image's runtimes sit in a lower overlay layer, where Flatpak's
+        # updates fail with "Invalid cross-device link". Copy them to the
+        # runner's disk and point Flatpak there for every later step.
+        run: |
+          dir="$RUNNER_TEMP/flatpak-system"
+          mkdir -p "$dir"
+          cp -a /var/lib/flatpak/. "$dir"/
+          echo "FLATPAK_SYSTEM_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Refuse unpinned sources
+        run: build-aux/pin-sources.sh --check "$APP_MANIFEST"
+
+      - name: Lint the manifest
+        run: |
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y --noninteractive flathub org.flatpak.Builder
+          # The linter's sandbox can't write to the checkout (owned by the
+          # runner's user), so lint a copy in a folder it can write.
+          work=$(mktemp -d /tmp/lint.XXXXXX)
+          cp -r build-aux data crates Cargo.toml Cargo.lock "$work"/
+          (cd "$work" && flatpak run --filesystem="$work" --command=flatpak-builder-lint org.flatpak.Builder manifest "$APP_MANIFEST") > lint-manifest.json || true
+          python3 -I build-aux/lint-check.py lint-manifest.json
+
+      - name: Build
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        with:
+          manifest-path: ${{ env.APP_MANIFEST }}
+          repo-dir: repo
+          build-bundle: false
+          upload-artifact: false
+          cache-key: flatpak-${{ hashFiles('build-aux/*.yaml', 'build-aux/cargo-sources.json') }}
+
+      - name: Lint the built repository
+        run: |
+          flatpak run --filesystem="$PWD" --command=flatpak-builder-lint org.flatpak.Builder repo repo > lint-repo.json || true
+          python3 -I build-aux/lint-check.py lint-repo.json

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="io.github.djshiye.Convertino.Output">
+    <value nick="downloads" value="0"/>
+    <value nick="next-to-original" value="1"/>
+    <value nick="ask" value="2"/>
+  </enum>
+  <enum id="io.github.djshiye.Convertino.OnConflict">
+    <value nick="keep-both" value="0"/>
+    <value nick="ask" value="1"/>
+  </enum>
+  <enum id="io.github.djshiye.Convertino.Quality">
+    <value nick="smaller" value="0"/>
+    <value nick="balanced" value="1"/>
+    <value nick="best" value="2"/>
+  </enum>
+
+  <schema id="io.github.djshiye.Convertino" path="/io/github/djshiye/Convertino/">
+    <key name="output" enum="io.github.djshiye.Convertino.Output">
+      <default>'downloads'</default>
+      <summary>Where converted files are saved</summary>
+    </key>
+    <key name="on-conflict" enum="io.github.djshiye.Convertino.OnConflict">
+      <default>'keep-both'</default>
+      <summary>What to do when a file with that name exists</summary>
+    </key>
+    <key name="strip-location" type="b">
+      <default>true</default>
+      <summary>Remove location from photos</summary>
+    </key>
+    <key name="quality" enum="io.github.djshiye.Convertino.Quality">
+      <default>'balanced'</default>
+      <summary>Image and video quality</summary>
+    </key>
+    <key name="welcomed" type="b">
+      <default>false</default>
+      <summary>The first-run dialog was shown</summary>
+    </key>
+    <key name="shortcut-bound" type="b">
+      <default>false</default>
+      <summary>The global shortcut was approved once</summary>
+      <description>Each new portal session binds it again, which GNOME does without asking.</description>
+    </key>
+    <key name="last-targets" type="a{ss}">
+      <default>{}</default>
+      <summary>Last target format for each input format</summary>
+      <description>Maps an input format id to the target format id chosen last time. Holds format ids only, never file names.</description>
+    </key>
+  </schema>
+</schemalist>

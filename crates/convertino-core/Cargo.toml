@@ -1,0 +1,46 @@
+[package]
+name = "convertino-core"
+description = "Format detection, conversion planning and sandboxed conversion for Convertino"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "convertino-worker"
+path = "src/bin/convertino-worker.rs"
+
+[dependencies]
+calamine = { version = "0.40", features = ["dates"] }
+chrono = { version = "0.4.46", default-features = false }
+csv = "1.4.0"
+encoding_rs = "0.8.35"
+flate2 = "1.1.11"
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "ico", "webp", "avif"] }
+infer = { version = "0.22.0", default-features = false, features = ["std"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+rust_xlsxwriter = { version = "0.105", default-features = false }
+rustix = { version = "1.1.6", features = ["fs", "param", "process", "rand"] }
+landlock = "0.4.8"
+seccompiler = "0.5.0"
+libc = "0.2.191"
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+webp = { version = "0.3.1", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+quick-xml = "0.42.0"
+scraper = { version = "0.29.0", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+ego-tree = "0.11"
+pdf-writer = "0.15"
+subsetter = "0.2"
+unicode-linebreak = "0.1.5"
+harfrust = "0.15"
+hayro = "0.10"

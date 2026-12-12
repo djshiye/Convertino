@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.djshiye.Convertino</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Convertino</name>
+  <summary>Convert files in one move</summary>
+  <description>
+    <p>
+      Press a shortcut and a ring opens under the pointer. Paste or drop a
+      file on it and pick a format. The new file lands in Downloads, and the
+      original is never touched.
+    </p>
+    <ul>
+      <li>Images: JPEG, PNG, WebP, AVIF, HEIC, GIF, TIFF, BMP and PDF</li>
+      <li>Audio and video: MP3, M4A, Opus, FLAC, WAV, MP4, WebM, MKV and MOV</li>
+      <li>Documents: PDF, DOCX, ODT, Markdown and HTML</li>
+      <li>Sheets: CSV, XLSX, XLS and ODS</li>
+    </ul>
+    <p>
+      Files never leave your computer. Every conversion runs offline in a
+      locked-down sandbox with no network access.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.djshiye.Convertino.desktop</launchable>
+  <url type="homepage">https://github.com/djshiye/Convertino</url>
+  <url type="bugtracker">https://github.com/djshiye/Convertino/issues</url>
+  <developer id="io.github.djshiye">
+    <name>Dino</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Pick a format from the ring (light)</caption>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/menu-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Pick a format from the ring (dark)</caption>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/menu-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The new file is saved in Downloads (light)</caption>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/success-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The new file is saved in Downloads (dark)</caption>
+      <image type="source">https://raw.githubusercontent.com/djshiye/Convertino/748a83ef2615d0d03ad754b385ace0ae2a5563f0/docs/screenshots/success-dark.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>convertino</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-11">
+      <description>
+        <p>First preview: the ring, the conversion engine and the sandbox.</p>
+      </description>
+    </release>
+  </releases>
+</component>
