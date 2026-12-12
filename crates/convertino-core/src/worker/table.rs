@@ -158,13 +158,84 @@ fn read_workbook(path: &Path) -> WResult<Vec<Sheet>> {
         if cells > MAX_CELLS {
             return Err(WorkerError::TooLarge);
         }
-        let rows = range
-            .rows()
-            .map(|r| r.iter().map(cell_from).collect())
-            .collect();
+        let formulas = wb.worksheet_formula(&name).ok();
+        let rows = with_formula_values(&range, formulas.as_ref());
         sheets.push(Sheet { name, rows });
     }
     Ok(sheets)
+}
+
+/// The sheet's rows, with formula cells that were saved without a value
+/// filled in: worked out where simple (see `formula`), else shown as the
+/// formula itself, so no cell silently goes blank.
+fn with_formula_values(
+    range: &calamine::Range<Data>,
+    formulas: Option<&calamine::Range<String>>,
+) -> Vec<Vec<Cell>> {
+    use std::collections::HashMap;
+    let origin = range.start().unwrap_or((0, 0));
+    let mut rows: Vec<Vec<Cell>> = range
+        .rows()
+        .map(|r| r.iter().map(cell_from).collect())
+        .collect();
+    let Some(f) = formulas else { return rows };
+    let Some(f_start) = f.start() else {
+        return rows;
+    };
+    let mut numbers = HashMap::new();
+    for (r, c, d) in range.used_cells() {
+        let v = match d {
+            Data::Float(x) => Some(*x),
+            Data::Int(i) => Some(*i as f64),
+            Data::DateTime(dt) => Some(dt.as_f64()),
+            Data::Bool(b) => Some(f64::from(u8::from(*b))),
+            _ => None,
+        };
+        if let Some(v) = v {
+            numbers.insert((origin.0 + r as u32, origin.1 + c as u32), v);
+        }
+    }
+    let mut missing = HashMap::new();
+    for (r, c, text) in f.used_cells() {
+        let pos = (f_start.0 + r as u32, f_start.1 + c as u32);
+        let has_value = range.get_value(pos).is_some_and(|d| match d {
+            Data::Empty => false,
+            Data::String(t) => !t.is_empty(),
+            _ => true,
+        });
+        let text = text.trim().trim_start_matches('=');
+        if !has_value && !text.is_empty() {
+            missing.insert(pos, text.to_owned());
+        }
+    }
+    if missing.is_empty() {
+        return rows;
+    }
+    let values = super::formula::evaluate_all(&super::formula::Sheet {
+        numbers: &numbers,
+        formulas: &missing,
+    });
+    for (pos, text) in &missing {
+        // Formula cells before the value range's start are not shown.
+        let (Some(r), Some(c)) = (pos.0.checked_sub(origin.0), pos.1.checked_sub(origin.1)) else {
+            continue;
+        };
+        let (r, c) = (r as usize, c as usize);
+        if rows.len() <= r {
+            rows.resize_with(r + 1, Vec::new);
+        }
+        let Some(row) = rows.get_mut(r) else { continue };
+        if row.len() <= c {
+            row.resize(c + 1, Cell::Empty);
+        }
+        if let Some(cell) = row.get_mut(c) {
+            *cell = match values.get(pos) {
+                Some(v) => Cell::Number(*v),
+                None => Cell::Text(format!("={text}")),
+            };
+        }
+    }
+    rows
 }
 
 fn cell_from(d: &Data) -> Cell {
@@ -256,21 +327,42 @@ pub fn convert(job: &Job) -> WResult {
             ensure_output(&job.result_file())
         }
         Format::Pdf => {
-            let rows = sheets
-                .into_iter()
-                .next()
-                .map(|s| {
-                    s.rows
-                        .iter()
-                        .take(MAX_PDF_ROWS)
-                        .map(|r| r.iter().map(Cell::as_text).collect())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let doc = super::doc::table_document(&job.title, rows);
+            let doc = sheets_document(&job.title, sheets);
             super::document::write_document(&doc, Format::Pdf, &job.result_file())
         }
         _ => Err(WorkerError::Unsupported),
+    }
+}
+
+/// Every sheet with rows, each under a heading with its name (one sheet
+/// alone gets no heading), with at most `MAX_PDF_ROWS` rows in all.
+fn sheets_document(title: &str, sheets: Vec<Sheet>) -> super::doc::Document {
+    let used: Vec<Sheet> = sheets.into_iter().filter(|s| !s.rows.is_empty()).collect();
+    let headed = used.len() > 1;
+    let mut budget = MAX_PDF_ROWS;
+    let mut blocks = Vec::new();
+    for s in used {
+        if budget == 0 {
+            break;
+        }
+        let rows: Vec<Vec<String>> = s
+            .rows
+            .iter()
+            .take(budget)
+            .map(|r| r.iter().map(Cell::as_text).collect())
+            .collect();
+        budget = budget.saturating_sub(rows.len());
+        if headed {
+            blocks.push(super::doc::Block::Heading(
+                2,
+                vec![super::doc::Inline::Text(s.name.clone())],
+            ));
+        }
+        blocks.extend(super::doc::table_document(title, rows).blocks);
+    }
+    super::doc::Document {
+        title: title.to_owned(),
+        blocks,
     }
 }
 
@@ -391,6 +483,47 @@ fn write_xlsx(sheets: &[Sheet], out: &Path) -> WResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sheet(name: &str, rows: &[&[&str]]) -> Sheet {
+        Sheet {
+            name: name.into(),
+            rows: rows
+                .iter()
+                .map(|r| r.iter().map(|c| Cell::Text((*c).into())).collect())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn every_sheet_is_a_section_in_the_pdf_document() {
+        use crate::worker::doc::Block;
+        let d = sheets_document(
+            "Book",
+            vec![
+                sheet("Sales 2026", &[&["Region", "Total"], &["EMEA", "4"]]),
+                sheet("Empty", &[]),
+                sheet("Notes", &[&["Second sheet"]]),
+            ],
+        );
+        let kinds: Vec<&str> = d
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Heading(..) => "h",
+                Block::Table { .. } => "t",
+                _ => "?",
+            })
+            .collect();
+        assert_eq!(kinds, ["h", "t", "h", "t"]);
+        let text = crate::worker::doc::blocks_text_for_tests(&d.blocks);
+        assert!(
+            text.contains("Sales 2026") && text.contains("Second sheet"),
+            "{text}"
+        );
+        // One sheet alone has no heading.
+        let one = sheets_document("Book", vec![sheet("Only", &[&["a"]])]);
+        assert_eq!(one.blocks.len(), 1);
+    }
 
     #[test]
     fn numbers_are_only_plain_numbers() {

@@ -408,13 +408,22 @@ fn embed_font(
         d.font_file3(ff);
     }
     d.finish();
-    let packed = deflate(&subset);
+    // CFF outlines go in as the bare CFF table (`CIDFontType0C`), not the
+    // OpenType wrapper: Poppler (GNOME's viewer) scales wrapped CFF fonts
+    // whose units per em are not 1000 wrongly, drawing glyphs many times too
+    // large.
+    let program = if truetype {
+        subset.as_slice()
+    } else {
+        sfnt_table(&subset, *b"CFF ").ok_or(WorkerError::Failed)?
+    };
+    let packed = deflate(program);
     let mut stream = pdf.stream(ff, &packed);
     stream.filter(Filter::FlateDecode);
     if truetype {
-        stream.pair(Name(b"Length1"), subset.len() as i32);
+        stream.pair(Name(b"Length1"), program.len() as i32);
     } else {
-        stream.pair(Name(b"Subtype"), Name(b"OpenType"));
+        stream.pair(Name(b"Subtype"), Name(b"CIDFontType0C"));
     }
     stream.finish();
 
@@ -463,4 +472,49 @@ fn embed_font(
     }
     pdf.cmap(cmap, &um.finish());
     Ok(type0)
+}
+
+/// One table of an OpenType (sfnt) font file, found through its table
+/// directory.
+fn sfnt_table(font: &[u8], tag: [u8; 4]) -> Option<&[u8]> {
+    let be16 = |at: usize| -> Option<usize> {
+        let b = font.get(at..at + 2)?;
+        Some(usize::from(u16::from_be_bytes([*b.first()?, *b.get(1)?])))
+    };
+    let be32 = |at: usize| -> Option<usize> {
+        let b: [u8; 4] = font.get(at..at + 4)?.try_into().ok()?;
+        usize::try_from(u32::from_be_bytes(b)).ok()
+    };
+    let tables = be16(4)?;
+    (0..tables).find_map(|i| {
+        let rec = 12 + 16 * i;
+        if font.get(rec..rec + 4)? != tag {
+            return None;
+        }
+        let (off, len) = (be32(rec + 8)?, be32(rec + 12)?);
+        font.get(off..off.checked_add(len)?)
+    })
+}
+
+#[cfg(test)]
+mod sfnt_tests {
+    use super::sfnt_table;
+
+    #[test]
+    fn tables_are_found_and_bounds_checked() {
+        // Header with two records: "CFF " at 44 (4 bytes), "head" past the end.
+        let mut f = vec![0u8; 48];
+        f[4..6].copy_from_slice(&2u16.to_be_bytes());
+        f[12..16].copy_from_slice(b"CFF ");
+        f[20..24].copy_from_slice(&44u32.to_be_bytes());
+        f[24..28].copy_from_slice(&4u32.to_be_bytes());
+        f[28..32].copy_from_slice(b"head");
+        f[36..40].copy_from_slice(&40u32.to_be_bytes());
+        f[40..44].copy_from_slice(&100u32.to_be_bytes());
+        f[44..48].copy_from_slice(b"abcd");
+        assert_eq!(sfnt_table(&f, *b"CFF "), Some(&b"abcd"[..]));
+        assert_eq!(sfnt_table(&f, *b"head"), None);
+        assert_eq!(sfnt_table(&f, *b"glyf"), None);
+        assert_eq!(sfnt_table(&[], *b"CFF "), None);
+    }
 }

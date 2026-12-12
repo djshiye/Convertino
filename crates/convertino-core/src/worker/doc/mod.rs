@@ -33,6 +33,10 @@ use crate::format::Format;
 use crate::protocol::WorkerError;
 use crate::worker::table::decode_text;
 
+/// The plain text of blocks (tests only).
+#[cfg(test)]
+pub(crate) use model::blocks_text as blocks_text_for_tests;
+
 /// Reads a file's bytes as a document of format `from`.
 pub fn read(from: Format, data: &[u8], title: &str) -> Result<Document, WorkerError> {
     Ok(match from {

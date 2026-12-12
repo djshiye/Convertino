@@ -7,6 +7,7 @@
 pub mod cli;
 mod doc;
 mod document;
+mod formula;
 mod image;
 mod media;
 mod ods;
