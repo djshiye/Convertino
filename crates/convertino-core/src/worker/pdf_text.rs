@@ -16,7 +16,8 @@ use hayro::hayro_interpret::{
 };
 use hayro::kurbo::{Affine, BezPath, Rect, Shape};
 
-use super::doc::{Block, Document, Inline};
+use super::doc::{Block, Document, Inline, Picture};
+use super::pdf_images::Sink;
 use crate::protocol::WorkerError;
 
 /// Most glyphs kept from one page.
@@ -38,12 +39,12 @@ struct Piece {
 }
 
 /// Collects the text a page draws.
-#[derive(Default)]
-struct Collector {
+struct Collector<'s> {
     pieces: Vec<Piece>,
+    pics: &'s mut Sink,
 }
 
-impl<'a> Device<'a> for Collector {
+impl<'a> Device<'a> for Collector<'_> {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(
@@ -55,7 +56,9 @@ impl<'a> Device<'a> for Collector {
         _: bool,
     ) {
     }
-    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        self.pics.add(&image, &props);
+    }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 
@@ -189,9 +192,10 @@ fn line(mut c: Vec<Piece>) -> Option<Line> {
 struct PageText {
     lines: Vec<Line>,
     height: f32,
+    pics: Vec<Picture>,
 }
 
-fn page_text<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>) -> PageText {
+fn page_text<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>, sink: &mut Sink) -> PageText {
     let (w, h) = page.render_dimensions();
     let mut ctx = Context::new(
         page.initial_transform(true).to_kurbo(),
@@ -200,11 +204,16 @@ fn page_text<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>) -> PageText {
         page.xref(),
         InterpreterSettings::default(),
     );
-    let mut dev = Collector::default();
+    let mut dev = Collector {
+        pieces: Vec::new(),
+        pics: sink,
+    };
     interpret_page(page, &mut ctx, &mut dev);
+    let pieces = dev.pieces;
     PageText {
-        lines: lines(dev.pieces),
+        lines: lines(pieces),
         height: h,
+        pics: sink.take_page(),
     }
 }
 
@@ -276,6 +285,9 @@ struct Draft {
     text: String,
     size: f32,
     lines: usize,
+    /// First and last page its lines come from.
+    first: usize,
+    last: usize,
 }
 
 fn starts_item(s: &str) -> bool {
@@ -296,7 +308,7 @@ fn starts_item(s: &str) -> bool {
 /// Groups the lines of all pages into drafts.
 fn paragraphs(pages: &[PageText]) -> Vec<Draft> {
     let mut out: Vec<Draft> = Vec::new();
-    for page in pages {
+    for (n, page) in pages.iter().enumerate() {
         let (min_left, max_right) = page.lines.iter().fold((f32::MAX, 0.0f32), |(l, r), x| {
             (l.min(x.left), r.max(x.right))
         });
@@ -332,10 +344,13 @@ fn paragraphs(pages: &[PageText]) -> Vec<Draft> {
                     text: l.text.clone(),
                     size: l.size,
                     lines: 1,
+                    first: n,
+                    last: n,
                 });
             } else if let Some(d) = out.last_mut() {
                 join(&mut d.text, &l.text);
                 d.lines += 1;
+                d.last = n;
             }
             prev = Some(l);
         }
@@ -352,10 +367,11 @@ pub(crate) fn document(
     let pages = pdf.pages();
     let count = pages.len();
     let cache = InterpreterCache::new();
+    let mut sink = Sink::default();
     let mut texts = Vec::with_capacity(count);
     let mut chars = 0usize;
     for (i, page) in pages.iter().enumerate() {
-        let t = page_text(page, &cache);
+        let t = page_text(page, &cache, &mut sink);
         chars += t.lines.iter().map(|l| l.text.len()).sum::<usize>();
         if chars > MAX_CHARS {
             return Err(WorkerError::TooLarge);
@@ -365,21 +381,40 @@ pub(crate) fn document(
     }
     drop_running(&mut texts);
     let body = body_size(&texts);
-    let blocks = paragraphs(&texts)
+    let drafts: Vec<Draft> = paragraphs(&texts)
         .into_iter()
         .filter(|d| !d.text.trim().is_empty())
-        .map(|d| block(d, body))
         .collect();
+    // A page's pictures follow its text: after the last paragraph that
+    // touches the page and before the next page's first one.
+    let mut pics: Vec<std::vec::IntoIter<Picture>> = texts
+        .iter_mut()
+        .map(|t| std::mem::take(&mut t.pics).into_iter())
+        .collect();
+    let mut next_page = 0usize;
+    let mut blocks = Vec::new();
+    let mut flush = |upto: usize, blocks: &mut Vec<Block>| {
+        while next_page < upto.min(count) {
+            let page = pics.get_mut(next_page).into_iter().flatten();
+            blocks.extend(page.map(Block::Image));
+            next_page += 1;
+        }
+    };
+    flush(drafts.first().map_or(count, |d| d.first), &mut blocks);
+    for (i, d) in drafts.iter().enumerate() {
+        blocks.push(block(d, body));
+        flush(drafts.get(i + 1).map_or(count, |n| n.first), &mut blocks);
+    }
     Ok(Document {
         title: title.to_owned(),
         blocks,
     })
 }
 
-fn block(d: Draft, body: f32) -> Block {
+fn block(d: &Draft, body: f32) -> Block {
     let ratio = d.size / body;
     let heading = ratio >= 1.15 && d.lines <= 3 && d.text.chars().count() <= 160;
-    let text = vec![Inline::Text(d.text)];
+    let text = vec![Inline::Text(d.text.clone())];
     if heading {
         let level = if ratio >= 1.7 {
             1

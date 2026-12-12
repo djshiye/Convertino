@@ -12,6 +12,7 @@ mod image;
 mod media;
 mod ods;
 mod pdf;
+mod pdf_images;
 mod pdf_out;
 mod pdf_text;
 pub mod probe;
