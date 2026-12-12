@@ -286,6 +286,11 @@ impl Stage {
         self.queue_allocate();
     }
 
+    /// The pointer position the ring is centred on, if any.
+    pub fn pointer(&self) -> Option<(f32, f32)> {
+        self.imp().pointer.get()
+    }
+
     /// Whether a pointer position has been set since the last reset.
     pub fn has_pointer(&self) -> bool {
         self.imp().pointer.get().is_some()

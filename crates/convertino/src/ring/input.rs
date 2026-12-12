@@ -176,10 +176,8 @@ impl Ring {
             let Some(i) = weak.upgrade() else {
                 return gdk::DragAction::empty();
             };
-            if !i.stage.has_pointer() {
-                i.stage.set_pointer(Some((x as f32, y as f32)));
-            }
             let r = Ring(i);
+            r.place_from_drag(x, y);
             let (a, rad) = r.0.stage.compass_at(x, y);
             let lit = r.pick(a, rad, true);
             r.light(lit);

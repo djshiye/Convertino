@@ -148,10 +148,7 @@ impl Shortcuts {
         &self,
         on_activate: F,
     ) -> Result<(), PortalError> {
-        let conn = gio::bus_get_future(gio::BusType::Session)
-            .await
-            .map_err(|_| PortalError::Unavailable)?;
-        register_host_app(&conn).await;
+        let conn = portal_bus().await?;
         // The `version` property doubles as the "is the portal there" test.
         let version = with_timeout(conn.call_future(
             Some(DESKTOP),
@@ -415,6 +412,12 @@ async fn request(
         match code {
             0 => Ok(glib::VariantDict::new(Some(&results))),
             1 => Err(PortalError::Cancelled),
+            // GNOME 48's portal answers a successful BindShortcuts with code 2
+            // and the bound shortcuts. A reply that lists shortcuts is taken
+            // at its word; the trigger in it decides.
+            _ if glib::VariantDict::new(Some(&results)).contains("shortcuts") => {
+                Ok(glib::VariantDict::new(Some(&results)))
+            }
             _ => Err(PortalError::Failed),
         }
     }
@@ -440,9 +443,7 @@ async fn with_timeout_opt<T>(
 /// Asks the Background portal to let Convertino stay resident and start at
 /// login. Denial is not an error worth showing: the ring just opens cold.
 pub async fn request_background() -> Result<(), PortalError> {
-    let conn = gio::bus_get_future(gio::BusType::Session)
-        .await
-        .map_err(|_| PortalError::Unavailable)?;
+    let conn = portal_bus().await?;
     let results = request(
         &conn,
         "convertino_bg",
@@ -562,28 +563,9 @@ fn parse_trigger(results: &glib::VariantDict) -> Option<String> {
     None
 }
 
-/// Tells the portal who we are when not sandboxed. Portals find a Flatpak's
-/// app ID themselves; a host process must register it, as its first portal
-/// call, or GNOME 51 refuses GlobalShortcuts with "An app id is required".
-/// GTK does this for the full app, but the light resident has no GTK.
-/// "Already registered" and older portals without the registry are fine.
-async fn register_host_app(conn: &gio::DBusConnection) {
-    if std::path::Path::new("/.flatpak-info").exists() {
-        return;
-    }
-    let empty: HashMap<String, glib::Variant> = HashMap::new();
-    let _ = with_timeout(conn.call_future(
-        Some(DESKTOP),
-        PORTAL_PATH,
-        "org.freedesktop.host.portal.Registry",
-        "Register",
-        Some(&(crate::APP_ID, empty).to_variant()),
-        None,
-        gio::DBusCallFlags::NONE,
-        -1,
-    ))
-    .await;
-}
+#[path = "portal_bus.rs"]
+mod bus;
+use bus::portal_bus;
 
 #[path = "portal_keys.rs"]
 mod keys;

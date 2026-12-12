@@ -95,6 +95,12 @@ struct State {
     /// Bumped on every open and close, so a delayed fade-in of an earlier
     /// open never runs after the ring was closed again.
     fade_epoch: u64,
+    /// Shell's open zoom is over (or there was none).
+    zoom_settled: bool,
+    /// The ring was placed from a drag position sent during Shell's zoom.
+    /// GNOME 48 scales those, so the first drag motion after the zoom
+    /// places the ring again if it is far off.
+    placed_early: bool,
 }
 
 struct Inner {
@@ -381,6 +387,8 @@ impl Ring {
         let epoch = {
             let mut s = self.0.state.borrow_mut();
             s.fade_epoch += 1;
+            s.zoom_settled = !fresh;
+            s.placed_early = false;
             s.fade_epoch
         };
         if !fresh {
@@ -439,8 +447,12 @@ impl Ring {
     /// at the screen centre and then jump (seen on GNOME 51). After
     /// `deadline` it fades in anyway, e.g. when the pointer is on the top bar.
     fn fade_when_placed(&self, epoch: u64, deadline: Instant) {
-        if self.0.state.borrow().fade_epoch != epoch {
-            return;
+        {
+            let mut s = self.0.state.borrow_mut();
+            if s.fade_epoch != epoch {
+                return;
+            }
+            s.zoom_settled = true;
         }
         if self.0.stage.has_pointer() || Instant::now() >= deadline {
             self.fade(1.0, 120, false);

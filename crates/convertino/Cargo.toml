@@ -21,6 +21,8 @@ gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }
 [features]
 # Renders each ring state to PNG for design review (see docs/SCREENSHOTS.md).
 screenshots = []
+default = ["drag_and_summon"]
 # Drag a file, press the shortcut, drop on the ring (design spec 2, E1).
-# Off until spike S1 passes on every supported GNOME version.
+# On since spike S1 passed on GNOME 48, 49, 50 and 51 (2026-12-12): a real
+# drag from Files, the portal shortcut pressed mid-drag, release on a wedge.
 drag_and_summon = []

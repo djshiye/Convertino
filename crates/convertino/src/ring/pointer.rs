@@ -4,6 +4,9 @@
 use super::*;
 use crate::geometry;
 
+/// How far off an early drag position must be before the ring moves.
+const REPLACE_PX: f32 = 24.0;
+
 impl Ring {
     /// Follows the system style: colours, and the window's "hc" class for
     /// the high-contrast rules in style.css.
@@ -29,6 +32,32 @@ impl Ring {
                 w.set_hint_always(touch);
                 w.refresh_hint();
             }
+        }
+    }
+
+    /// Places the ring from a drag position. The first one wins, except
+    /// that a position sent while Shell's open zoom was still running is
+    /// checked again by the first one after it: GNOME 48 scales positions
+    /// during the zoom, so that one can be far off. Later versions send true
+    /// positions, and the check finds nothing to move.
+    pub(super) fn place_from_drag(&self, x: f64, y: f64) {
+        let (x, y) = (x as f32, y as f32);
+        let (early, settled) = {
+            let s = self.0.state.borrow();
+            (s.placed_early, s.zoom_settled)
+        };
+        match self.0.stage.pointer() {
+            None => {
+                self.0.stage.set_pointer(Some((x, y)));
+                self.0.state.borrow_mut().placed_early = !settled;
+            }
+            Some((px, py)) if early && settled => {
+                if (px - x).hypot(py - y) > REPLACE_PX {
+                    self.0.stage.set_pointer(Some((x, y)));
+                }
+                self.0.state.borrow_mut().placed_early = false;
+            }
+            Some(_) => {}
         }
     }
 
