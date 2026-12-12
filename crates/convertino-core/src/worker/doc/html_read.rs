@@ -5,7 +5,7 @@ use ego_tree::iter::Edge;
 use scraper::{Html, Node};
 
 use super::builder::{Builder, Kind};
-use super::model::Document;
+use super::model::{Align, Document};
 use crate::protocol::WorkerError;
 
 /// Elements whose whole content is left out.
@@ -61,6 +61,23 @@ fn collapse(s: &str) -> String {
         out.push(' ');
     }
     out
+}
+
+/// A cell's alignment from its `align` attribute or `text-align` style.
+fn cell_align(attr: Option<&str>, style: Option<&str>) -> Option<Align> {
+    let from_style = style.and_then(|s| {
+        s.split(';').find_map(|d| {
+            let (k, v) = d.split_once(':')?;
+            (k.trim().eq_ignore_ascii_case("text-align")).then(|| v.trim().to_owned())
+        })
+    });
+    let v = from_style.or_else(|| attr.map(str::to_owned))?;
+    match v.to_ascii_lowercase().as_str() {
+        "left" | "start" => Some(Align::Left),
+        "center" | "middle" => Some(Align::Center),
+        "right" | "end" => Some(Align::Right),
+        _ => None,
+    }
 }
 
 /// Deepest nesting of tags that need an end tag, estimated without parsing.
@@ -181,6 +198,9 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                         }
                         "td" | "th" => {
                             b.begin(Kind::Cell);
+                            if let Some(a) = cell_align(el.attr("align"), el.attr("style")) {
+                                b.cell_align(a);
+                            }
                             opened = 1;
                         }
                         "strong" | "b" => {

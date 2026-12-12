@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use super::builder::{Builder, Kind};
-use super::model::Document;
+use super::model::{Align, Block, Document};
 use super::xml::{Elem, Ev, parse, part};
 use crate::protocol::WorkerError;
 
@@ -114,6 +114,7 @@ struct Run {
 enum Piece {
     Text(String),
     Break,
+    Note(Vec<Block>),
 }
 
 impl Run {
@@ -137,7 +138,39 @@ struct Reader {
     link: usize,
     skip: usize,
     in_text: bool,
+    /// Footnote and endnote bodies by `f:id` / `e:id`.
+    notes: HashMap<String, Vec<Block>>,
+    /// While reading footnotes.xml: the note being read, and the builder
+    /// of the text around it.
+    collecting: bool,
+    note: Option<(String, Builder)>,
 }
+
+/// Run styles that mean code.
+fn code_style(style: &str) -> bool {
+    let key = style.to_ascii_lowercase().replace([' ', '-', '_'], "");
+    matches!(
+        key.as_str(),
+        "verbatimchar" | "code" | "htmlcode" | "sourcecode" | "htmltypewriter" | "codechar"
+    )
+}
+
+/// Key of a footnote or endnote element or reference.
+fn note_key(e: &Elem) -> String {
+    let kind = if e.name.starts_with('f') { 'f' } else { 'e' };
+    format!("{kind}:{}", e.attr("id").unwrap_or_default())
+}
+
+/// Fonts that mean code (by lower-case fragment of the name).
+const MONO_FONTS: &[&str] = &[
+    "courier",
+    "consolas",
+    "mono",
+    "menlo",
+    "monaco",
+    "source code",
+    "lucida console",
+];
 
 impl Reader {
     fn close_lists(&mut self, keep: usize) {
@@ -221,6 +254,7 @@ impl Reader {
                 Piece::Text(t) if run.mono => self.b.code(&t),
                 Piece::Text(t) => self.b.text(&t),
                 Piece::Break => self.b.line_break(),
+                Piece::Note(blocks) => self.b.note(blocks),
             }
         }
         if run.italic {
@@ -258,8 +292,45 @@ impl Reader {
         let on = || !matches!(val, Some("0" | "false" | "off" | "none"));
         match e.name.as_str() {
             // Content that repeats or is not part of the visible text.
-            "Fallback" | "del" | "instrText" | "drawing" | "pict" | "footnoteReference"
-            | "endnoteReference" | "delText" => self.skip = 1,
+            "Fallback" | "del" | "instrText" | "drawing" | "pict" | "delText" => self.skip = 1,
+            "footnoteReference" | "endnoteReference" => {
+                self.skip = 1;
+                let key = note_key(e);
+                if !self.collecting
+                    && let Some(blocks) = self.notes.get(&key)
+                    && let Some(r) = self.run.as_mut()
+                {
+                    r.flush_text();
+                    r.pieces.push(Piece::Note(blocks.clone()));
+                }
+            }
+            "footnote" | "endnote" if self.collecting => {
+                let skipped = matches!(
+                    e.attr("type"),
+                    Some("separator" | "continuationSeparator" | "continuationNotice")
+                );
+                if skipped {
+                    self.skip = 1;
+                } else {
+                    let key = note_key(e);
+                    self.note = Some((key, std::mem::take(&mut self.b)));
+                }
+            }
+            // The automatic number at the start of a note's text.
+            "footnoteRef" | "endnoteRef" => self.run = None,
+            "rStyle" => {
+                if let (Some(r), Some(s)) = (self.run.as_mut(), val)
+                    && code_style(s)
+                {
+                    r.mono = true;
+                }
+            }
+            "jc" if !self.paras.is_empty() => match val {
+                Some("left" | "start") => self.b.cell_align(Align::Left),
+                Some("center") => self.b.cell_align(Align::Center),
+                Some("right" | "end") => self.b.cell_align(Align::Right),
+                _ => {}
+            },
             "tbl" => {
                 if !self.b.in_kind(|k| matches!(k, Kind::Cell)) {
                     self.close_lists(0);
@@ -281,7 +352,7 @@ impl Reader {
                     let key = s.to_ascii_lowercase().replace([' ', '-', '_'], "");
                     p.quote = matches!(
                         key.as_str(),
-                        "quote" | "intensequote" | "blockquote" | "quotations"
+                        "quote" | "intensequote" | "blockquote" | "blocktext" | "quotations"
                     );
                     p.code = matches!(
                         key.as_str(),
@@ -324,9 +395,7 @@ impl Reader {
             "rFonts" => {
                 let f = e.attr("ascii").unwrap_or_default().to_ascii_lowercase();
                 if let Some(r) = self.run.as_mut() {
-                    r.mono = ["courier", "consolas", "mono", "menlo"]
-                        .iter()
-                        .any(|m| f.contains(m));
+                    r.mono |= MONO_FONTS.iter().any(|m| f.contains(m));
                 }
             }
             "t" => self.in_text = true,
@@ -374,6 +443,13 @@ impl Reader {
                 }
             }
             "tc" | "tr" | "tbl" => self.b.end(),
+            "footnote" | "endnote" if self.collecting => {
+                self.close_lists(0);
+                if let Some((key, outer)) = self.note.take() {
+                    let inner = std::mem::replace(&mut self.b, outer);
+                    self.notes.insert(key, inner.finish("").blocks);
+                }
+            }
             _ => {}
         }
     }
@@ -403,8 +479,20 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
         link: 0,
         skip: 0,
         in_text: false,
+        notes: HashMap::new(),
+        collecting: false,
+        note: None,
     };
+    for name in ["word/footnotes.xml", "word/endnotes.xml"] {
+        if let Some(x) = part(&mut zip, name)? {
+            r.collecting = true;
+            parse(&x, |ev| r.event(ev))?;
+            r.collecting = false;
+        }
+    }
     parse(&main, |ev| r.event(ev))?;
     r.close_lists(0);
-    Ok(r.b.finish(title))
+    let mut doc = r.b.finish(title);
+    doc.blocks = super::builder::merge_runs(doc.blocks, 0);
+    Ok(doc)
 }

@@ -1,7 +1,10 @@
 //! Builds a [`Document`] from the events a reader sees, taking care of
 //! nesting limits, loose text and whitespace so each reader stays small.
 
-use super::model::{Block, Document, Inline, Inlines, MAX_DEPTH, blocks_to_inlines};
+use super::model::{Align, Block, Document, Inline, Inlines, MAX_DEPTH, blocks_to_inlines};
+
+/// Most footnotes one document keeps.
+pub const MAX_NOTES: usize = 10_000;
 
 /// What an open container will become.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +33,8 @@ pub enum Kind {
     Emph,
     /// A link to this address.
     Link(String),
+    /// A footnote; ends as an [`Inline::Note`] in the text around it.
+    Note,
 }
 
 impl Kind {
@@ -50,6 +55,12 @@ struct Frame {
     rows: Vec<Vec<Inlines>>,
     /// An item opened its own list because none was open.
     implicit_list: bool,
+    /// Table: alignment a reader stated outright.
+    table_align: Option<Vec<Align>>,
+    /// Table: each row's cell alignments, to find a column's usual one.
+    row_aligns: Vec<Vec<Align>>,
+    /// Row: this row's cell alignments so far. Cell: its own alignment.
+    cell_aligns: Vec<Align>,
 }
 
 impl Frame {
@@ -61,6 +72,9 @@ impl Frame {
             items: Vec::new(),
             rows: Vec::new(),
             implicit_list: false,
+            table_align: None,
+            row_aligns: Vec::new(),
+            cell_aligns: Vec::new(),
         }
     }
 }
@@ -72,6 +86,8 @@ pub struct Builder {
     stack: Vec<Frame>,
     /// Containers refused for being too deep; their content joins the parent.
     overflow: usize,
+    /// Footnotes kept so far.
+    notes: usize,
 }
 
 impl Default for Builder {
@@ -80,8 +96,34 @@ impl Default for Builder {
             root: Frame::new(Kind::Quote),
             stack: Vec::new(),
             overflow: 0,
+            notes: 0,
         }
     }
+}
+
+/// Each column's most common stated alignment; `Default` when the unstated
+/// cells outnumber every stated kind.
+fn usual_aligns(rows: &[Vec<Align>]) -> Vec<Align> {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out: Vec<Align> = (0..width)
+        .map(|c| {
+            let mut count = [0usize; 4];
+            for a in rows.iter().filter_map(|r| r.get(c)) {
+                count[*a as usize] += 1;
+            }
+            let mut best = Align::Default;
+            for a in [Align::Left, Align::Center, Align::Right] {
+                if count[a as usize] > 0 && count[a as usize] >= count[best as usize] {
+                    best = a;
+                }
+            }
+            best
+        })
+        .collect();
+    while out.last() == Some(&Align::Default) {
+        out.pop();
+    }
+    out
 }
 
 /// Trims whitespace and line breaks from both ends of inline content.
@@ -186,25 +228,32 @@ impl Builder {
                 let blocks = self.take_blocks(&mut f);
                 blocks_to_inlines(blocks, &mut cell);
                 let cell = trim(cell);
-                if let Some(row) = self.top().rows.last_mut() {
+                let align = f.cell_aligns.first().copied().unwrap_or_default();
+                let top = self.top();
+                if let Some(row) = top.rows.last_mut() {
                     row.push(cell);
                 } else {
-                    self.top().rows.push(vec![cell]);
+                    top.rows.push(vec![cell]);
                 }
+                top.cell_aligns.push(align);
             }
             Kind::Row => {
                 let cells = f.rows.pop().unwrap_or_default();
-                self.top().rows.push(cells);
+                let top = self.top();
+                top.rows.push(cells);
+                top.row_aligns.push(std::mem::take(&mut f.cell_aligns));
             }
             Kind::Table => {
                 let mut rows: Vec<Vec<Inlines>> = f.rows;
+                let aligns = std::mem::take(&mut f.row_aligns);
+                let align = f.table_align.take().unwrap_or_else(|| usual_aligns(&aligns));
                 rows.retain(|r| !r.is_empty());
                 if !rows.is_empty() {
                     let header = rows.remove(0);
                     self.push_block(Block::Table {
                         header,
                         rows,
-                        align: Vec::new(),
+                        align,
                     });
                 }
             }
@@ -214,6 +263,11 @@ impl Builder {
                 if !text.trim().is_empty() {
                     self.push_block(Block::CodeBlock(text));
                 }
+            }
+            Kind::Note => {
+                let blocks = self.take_blocks(&mut f);
+                // Notes inside notes are dropped, and so are those past the cap.
+                self.note(blocks);
             }
             Kind::Strong | Kind::Emph | Kind::Link(_) => {
                 let i = std::mem::take(&mut f.inlines);
@@ -314,6 +368,42 @@ impl Builder {
         }
     }
 
+    /// Adds a finished footnote to the text being built. Ignored inside
+    /// notes, beyond [`MAX_NOTES`] and where no text can go.
+    pub fn note(&mut self, blocks: Vec<Block>) {
+        let top = self.top();
+        if matches!(top.kind, Kind::Table | Kind::Row | Kind::List(_) | Kind::CodeBlock)
+            || self.stack.iter().any(|x| x.kind == Kind::Note)
+        {
+            return;
+        }
+        self.push_note(blocks);
+    }
+
+    fn push_note(&mut self, blocks: Vec<Block>) {
+        if self.notes >= MAX_NOTES || blocks.is_empty() {
+            return;
+        }
+        self.notes += 1;
+        self.top().inlines.push(Inline::Note(blocks));
+    }
+
+    /// States the alignment of the open cell (the first one said counts).
+    pub fn cell_align(&mut self, a: Align) {
+        if let Some(f) = self.stack.iter_mut().rev().find(|f| f.kind == Kind::Cell)
+            && f.cell_aligns.is_empty()
+        {
+            f.cell_aligns.push(a);
+        }
+    }
+
+    /// States the column alignment of the open table outright.
+    pub fn table_align(&mut self, a: Vec<Align>) {
+        if let Some(f) = self.stack.iter_mut().rev().find(|f| f.kind == Kind::Table) {
+            f.table_align = Some(a);
+        }
+    }
+
     /// Adds a forced line break.
     pub fn line_break(&mut self) {
         let top = self.top();
@@ -353,4 +443,36 @@ impl Builder {
             blocks,
         }
     }
+}
+
+/// Joins neighbouring quotation paragraphs into one quotation and
+/// neighbouring code paragraphs into one code block.
+pub fn merge_runs(blocks: Vec<Block>, depth: usize) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        match (out.last_mut(), b) {
+            (Some(Block::Quote(prev)), Block::Quote(more)) => prev.extend(more),
+            (Some(Block::CodeBlock(prev)), Block::CodeBlock(more)) => {
+                prev.push('\n');
+                prev.push_str(&more);
+            }
+            (_, b) => out.push(b),
+        }
+    }
+    if depth >= MAX_DEPTH {
+        return out;
+    }
+    out.into_iter()
+        .map(|b| match b {
+            Block::Quote(c) => Block::Quote(merge_runs(c, depth + 1)),
+            Block::List { ordered, items } => Block::List {
+                ordered,
+                items: items
+                    .into_iter()
+                    .map(|i| merge_runs(i, depth + 1))
+                    .collect(),
+            },
+            other => other,
+        })
+        .collect()
 }

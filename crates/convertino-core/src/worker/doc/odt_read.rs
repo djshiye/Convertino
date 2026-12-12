@@ -1,11 +1,11 @@
 //! ODT (OpenDocument text) to the document model: headings, paragraphs,
 //! simple bold and italic spans, lists, tables and links.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use super::builder::{Builder, Kind};
-use super::model::Document;
+use super::model::{Align, Document};
 use super::xml::{Elem, Ev, parse, part};
 use crate::protocol::WorkerError;
 
@@ -14,6 +14,15 @@ use crate::protocol::WorkerError;
 struct Look {
     bold: bool,
     italic: bool,
+    mono: bool,
+}
+
+/// Whether a font name is one for code.
+fn mono_font(name: &str) -> bool {
+    let f = name.to_ascii_lowercase();
+    ["courier", "consolas", "mono", "menlo", "monaco", "source code"]
+        .iter()
+        .any(|m| f.contains(m))
 }
 
 #[derive(Default)]
@@ -32,6 +41,14 @@ struct Reader {
     in_text_block: usize,
     /// Open elements that need an `end` on close, by name.
     open: Vec<&'static str>,
+    /// Paragraph styles that are quotations.
+    quotes: HashSet<String>,
+    /// Alignment each paragraph style asks for.
+    aligns: HashMap<String, Align>,
+    /// Open code spans.
+    code: usize,
+    /// Open footnotes.
+    in_note: usize,
     /// Only style definitions count (styles.xml also holds page headers).
     styles_only: bool,
 }
@@ -51,7 +68,11 @@ impl Reader {
             Ev::End(n) => self.end(&n),
             Ev::Text(t) => {
                 if self.in_text_block > 0 {
-                    self.b.text(&t);
+                    if self.code > 0 {
+                        self.b.code(&t);
+                    } else {
+                        self.b.text(&t);
+                    }
                 }
             }
         }
@@ -69,6 +90,7 @@ impl Reader {
             e.name.as_str(),
             "style"
                 | "text-properties"
+                | "paragraph-properties"
                 | "list-style"
                 | "list-level-style-number"
                 | "list-level-style-bullet"
@@ -78,7 +100,13 @@ impl Reader {
             return;
         }
         match e.name.as_str() {
-            "tracked-changes" | "note" | "annotation" | "sequence-decls" | "frame" | "forms"
+"note" => {
+                self.b.begin(Kind::Note);
+                self.in_note += 1;
+                self.open.push("note");
+            }
+            "note-citation" => self.skip = 1,
+            "tracked-changes" | "annotation" | "sequence-decls" | "frame" | "forms"
             | "scripts" | "font-face-decls" => self.skip = 1,
             "h" => {
                 let level = e
@@ -97,7 +125,21 @@ impl Reader {
                     .to_ascii_lowercase()
                     .replace("_20_", "");
                 self.b.break_flow();
+                let raw = e.attr("style-name").unwrap_or_default();
+                if self.in_note == 0
+                    && let Some(a) = self.aligns.get(raw)
+                {
+                    self.b.cell_align(*a);
+                }
+                let quote = self.quotes.contains(raw);
                 match style.as_str() {
+                    _ if quote => {
+                        self.b.begin(Kind::Quote);
+                        self.b.begin(Kind::Paragraph);
+                        self.in_text_block += 1;
+                        self.open.push("quote");
+                        return;
+                    }
                     "horizontalline" => self.b.rule(),
                     "preformattedtext" | "sourcecode" => {
                         self.b.begin(Kind::CodeBlock);
@@ -155,6 +197,10 @@ impl Reader {
             "span" => {
                 let look = self.lookup(e);
                 let mut n = 0u8;
+                if look.mono {
+                    n |= 0x80;
+                    self.code += 1;
+                }
                 if look.bold {
                     self.b.begin(Kind::Strong);
                     n += 1;
@@ -181,8 +227,37 @@ impl Reader {
             // Automatic styles: remember what each name looks like.
             "style" => {
                 self.style = e.attr("name").map(str::to_owned);
-                if let Some(n) = &self.style {
-                    self.looks.entry(n.clone()).or_default();
+                if let Some(n) = self.style.clone() {
+                    let parent = e.attr("parent-style-name").unwrap_or_default();
+                    let names = [n.as_str(), e.attr("display-name").unwrap_or_default()];
+                    let quote = names.iter().any(|x| {
+                        let x = x.to_ascii_lowercase();
+                        x.contains("quotation") || x.contains("quote")
+                    });
+                    if (quote && e.attr("family") != Some("text")) || self.quotes.contains(parent) {
+                        self.quotes.insert(n.clone());
+                    }
+                    let mono_name = matches!(
+                        n.as_str(),
+                        "Source_20_Text" | "Teletype" | "Preformatted_20_Text"
+                    );
+                    let inherited = self.looks.get(parent).copied().unwrap_or_default();
+                    let look = self.looks.entry(n.clone()).or_default();
+                    look.mono |= mono_name || inherited.mono;
+                    if let Some(a) = self.aligns.get(parent).copied() {
+                        self.aligns.insert(n, a);
+                    }
+                }
+            }
+            "paragraph-properties" => {
+                let a = match e.attr("text-align") {
+                    Some("end" | "right") => Align::Right,
+                    Some("center") => Align::Center,
+                    Some("start" | "left") => Align::Left,
+                    _ => Align::Default,
+                };
+                if let (Some(n), true) = (self.style.clone(), a != Align::Default) {
+                    self.aligns.insert(n, a);
                 }
             }
             "text-properties" => {
@@ -190,6 +265,10 @@ impl Reader {
                     let l = self.looks.entry(n).or_default();
                     l.bold |= matches!(e.attr("font-weight"), Some("bold" | "700" | "800" | "900"));
                     l.italic |= matches!(e.attr("font-style"), Some("italic" | "oblique"));
+                    l.mono |= ["font-name", "font-family"]
+                        .iter()
+                        .filter_map(|k| e.attr(k))
+                        .any(mono_font);
                 }
             }
             "list-style" => {
@@ -215,7 +294,7 @@ impl Reader {
         match name {
             "style" => self.style = None,
             "list-style" => self.list_style = None,
-            "h" | "p" | "list" | "list-item" | "list-header" | "table" | "table-row"
+"h" | "p" | "note" | "list" | "list-item" | "list-header" | "table" | "table-row"
             | "table-cell" | "span" | "a" => {
                 let Some(kind) = self.open.pop() else {
                     return;
@@ -235,9 +314,17 @@ impl Reader {
                         self.b.end();
                     }
                     "span" => {
-                        for _ in 0..self.inline.pop().unwrap_or(0) {
+                        let n = self.inline.pop().unwrap_or(0);
+                        if n & 0x80 != 0 {
+                            self.code = self.code.saturating_sub(1);
+                        }
+                        for _ in 0..(n & 0x7f) {
                             self.b.end();
                         }
+                    }
+                    "note" => {
+                        self.in_note = self.in_note.saturating_sub(1);
+                        self.b.end();
                     }
                     _ => self.b.end(),
                 }
@@ -259,5 +346,7 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
         r.styles_only = false;
     }
     parse(&content, |ev| r.event(ev))?;
-    Ok(r.b.finish(title))
+    let mut doc = r.b.finish(title);
+    doc.blocks = super::builder::merge_runs(doc.blocks, 0);
+    Ok(doc)
 }
