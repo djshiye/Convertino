@@ -1,6 +1,7 @@
 //! The document model as GitHub-flavoured Markdown.
 
-use super::model::{Block, Document, Inline, Inlines, safe_url};
+use super::model::{Block, Document, Inline, Inlines, Picture, safe_url};
+use super::picture::Media;
 
 /// Escapes text so Markdown shows it as written.
 fn escape(s: &str) -> String {
@@ -86,9 +87,16 @@ fn cell(c: &Inlines) -> String {
     inlines(c).replace("  \n", "<br>").replace('\n', " ")
 }
 
-fn blocks(bs: &[Block], out: &mut Vec<String>) {
+/// Where pictures with bytes go: a folder next to the Markdown file.
+struct Cx {
+    /// Name of the Markdown file's stem; `None` when no folder is written.
+    stem: Option<String>,
+    media: Media,
+}
+
+fn blocks(bs: &[Block], out: &mut Vec<String>, cx: &mut Cx) {
     for b in bs {
-        out.push(block(b));
+        out.push(block(b, cx));
     }
 }
 
@@ -107,7 +115,7 @@ fn prefix_lines(text: &str, first: &str, rest: &str) -> String {
         .join("\n")
 }
 
-fn block(b: &Block) -> String {
+fn block(b: &Block, cx: &mut Cx) -> String {
     match b {
         Block::Heading(l, i) => format!(
             "{} {}",
@@ -128,7 +136,7 @@ fn block(b: &Block) -> String {
                             "\n\n"
                         });
                     }
-                    body.push_str(&block(b));
+                    body.push_str(&block(b, cx));
                 }
                 let marker = if *ordered {
                     format!("{}. ", n + 1)
@@ -151,7 +159,7 @@ fn block(b: &Block) -> String {
         }
         Block::Quote(c) => {
             let mut inner = Vec::new();
-            blocks(c, &mut inner);
+            blocks(c, &mut inner, cx);
             prefix_lines(&inner.join("\n\n"), "> ", "> ")
         }
         Block::Table { header, rows, .. } => {
@@ -169,15 +177,61 @@ fn block(b: &Block) -> String {
             out.join("\n")
         }
         Block::Rule => "---".to_owned(),
-        Block::Image(p) => format!("*{}*", escape(&p.alt)),
+        Block::Image(p) => image(p, cx),
     }
 }
 
-/// Writes the document as Markdown.
+/// Folder name for a document's pictures, next to its `.md` file.
+pub fn media_dir(stem: &str) -> String {
+    format!("{stem} media")
+}
+
+/// File name of picture `n`.
+pub fn media_file(n: usize, p: &Picture) -> String {
+    let ext = p.data.as_ref().map_or("png", |(k, _)| k.extension());
+    format!("image{n:02}.{ext}")
+}
+
+fn image(p: &Picture, cx: &mut Cx) -> String {
+    let alt = p.alt.replace(['\n', '\r'], " ");
+    if let (Some(stem), Some((kind, data))) = (&cx.stem, &p.data) {
+        let n = cx.media.add(*kind, data);
+        let path = format!("{}/{}", media_dir(stem), media_file(n, p));
+        return format!("![{}](<{path}>)", escape(&alt));
+    }
+    format!("*{}*", escape(&alt))
+}
+
+/// A picture file written beside the Markdown text.
+pub struct MediaFile {
+    /// File name inside the media folder.
+    pub name: String,
+    pub data: std::sync::Arc<Vec<u8>>,
+}
+
+/// Writes the document as Markdown. Pictures keep only their description.
 pub fn write(doc: &Document) -> String {
+    write_with_media(doc, None).0
+}
+
+/// Writes the document as Markdown. With a `stem`, pictures with bytes are
+/// linked as `<stem> media/imageNN.ext` and returned to be written there.
+pub fn write_with_media(doc: &Document, stem: Option<&str>) -> (String, Vec<MediaFile>) {
+    let mut cx = Cx {
+        stem: stem.map(str::to_owned),
+        media: Media::default(),
+    };
     let mut parts = Vec::new();
-    blocks(&doc.blocks, &mut parts);
+    blocks(&doc.blocks, &mut parts, &mut cx);
     let mut s = parts.join("\n\n");
     s.push('\n');
-    s
+    let files = cx
+        .media
+        .files()
+        .map(|(n, kind, _)| MediaFile {
+            name: format!("image{n:02}.{}", kind.extension()),
+            data: cx.media.data(n),
+        })
+        .collect();
+    (s, files)
 }

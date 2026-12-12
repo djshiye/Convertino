@@ -129,6 +129,42 @@ fn tables_convert() {
 }
 
 #[test]
+fn markdown_with_pictures_is_a_folder_with_a_media_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::from(::image::RgbaImage::from_pixel(
+        9,
+        5,
+        ::image::Rgba([9, 99, 9, 255]),
+    ))
+    .write_to(&mut png, ::image::ImageFormat::Png)
+    .unwrap();
+    let png = png.into_inner();
+    let html = format!(
+        "<h1>Hi</h1><p>text</p><img alt='Card' src='data:image/png;base64,{}'>",
+        doc::base64_for_tests(&png)
+    );
+    let input = write(d.path(), "in.html", html.as_bytes());
+    let out = convert(d.path(), Format::Html, Format::Markdown, &input).unwrap();
+    assert!(out.is_dir(), "{out:?}");
+    let stem = "Sample_ _one_";
+    let md = std::fs::read_to_string(out.join(format!("{stem}.md"))).unwrap();
+    assert!(
+        md.contains(&format!("![Card](<{stem} media/image01.png>)")),
+        "{md}"
+    );
+    let media = std::fs::read(out.join(format!("{stem} media")).join("image01.png")).unwrap();
+    assert_eq!(media, png);
+    // Without pictures it stays a single file.
+    let plain = write(d.path(), "p.html", b"<p>just text</p>");
+    assert!(
+        convert(d.path(), Format::Html, Format::Markdown, &plain)
+            .unwrap()
+            .is_file()
+    );
+}
+
+#[test]
 fn documents_convert() {
     let d = tempfile::tempdir().unwrap();
     let md = write(d.path(), "in.md", b"# Hi\n\nZo\xc3\xab *there*.\n");
