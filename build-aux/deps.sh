@@ -40,8 +40,11 @@ pkgs() {
         echo bubblewrap ffmpeg \
             libheif-examples libheif-plugin-libde265 libheif-plugin-dav1d ;;
     ubuntu:test | debian:test)
+        # poppler-utils and fonts-unifont: the fidelity tests render our
+        # PDFs in Poppler, with a CFF fallback font for CJK text. The app
+        # uses neither.
         echo libheif-plugin-x265 libheif-plugin-aomenc \
-            desktop-file-utils appstream ;;
+            desktop-file-utils appstream poppler-utils fonts-unifont ;;
     ubuntu:rpmfusion | debian:rpmfusion)
         : ;;
     fedora:build)
@@ -49,7 +52,7 @@ pkgs() {
     fedora:runtime)
         echo bubblewrap ffmpeg-free libheif-tools ;;
     fedora:test)
-        echo desktop-file-utils appstream ;;
+        echo desktop-file-utils appstream poppler-utils unifont-fonts ;;
     fedora:rpmfusion)
         echo libheif-freeworld ;;
     *)

@@ -38,10 +38,6 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             $(build-aux/deps.sh ubuntu)
-          # Test only: Poppler checks that our PDFs render in GNOME's viewer
-          # as they do in our own renderer (tests/fidelity.rs). The app
-          # does not use it.
-          sudo apt-get install -y -q --no-install-recommends poppler-utils
           # No sysctl here: stock Ubuntu 24.04 blocks unprivileged user
           # namespaces, so Bubblewrap is refused and the app falls back to
           # Landlock + seccomp, as it would on a user's desktop.
