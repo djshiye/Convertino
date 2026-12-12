@@ -1,13 +1,12 @@
 //! Tests of line breaking, table sizing, page breaking and the PDF itself.
 
-use std::process::Command;
-
 use super::table::column_widths;
 use super::text::{Glyph, NO_LINK, break_lines, min_width, natural_width};
 use super::{layout, render, render_with};
 use crate::format::Format;
 use crate::protocol::WorkerError;
-use crate::worker::doc::{Align, Block, Document, Inline, Picture, read, table_document};
+use crate::worker::doc::{Block, Document, Inline, Picture, read, table_document};
+use std::process::Command;
 
 fn glyph(adv: f32, brk: bool, space: bool) -> Glyph {
     Glyph {
@@ -91,7 +90,7 @@ fn para(t: &str) -> Block {
     Block::Paragraph(vec![Inline::Text(t.into())])
 }
 
-fn pdf_of(doc: &Document) -> Option<Vec<u8>> {
+pub(super) fn pdf_of(doc: &Document) -> Option<Vec<u8>> {
     match render(doc) {
         Ok(p) => Some(p),
         Err(e) => {
@@ -263,6 +262,7 @@ fn odd_text_never_panics() {
                 header: vec![],
                 rows: vec![vec![], vec![vec![Inline::Text(t.into())]]],
                 align: vec![],
+                spans: vec![],
             },
             Block::List {
                 ordered: true,
@@ -490,12 +490,12 @@ fn pictures_render_where_expected() {
     }
 }
 
-fn text_cell(t: &str) -> Vec<Inline> {
+pub(super) fn text_cell(t: &str) -> Vec<Inline> {
     vec![Inline::Text(t.to_owned())]
 }
 
 /// Words with their right edge and text, from `pdftotext -bbox`.
-fn word_edges(pdf: &[u8]) -> Option<Vec<(f32, String)>> {
+pub(super) fn word_edges(pdf: &[u8]) -> Option<Vec<(f32, String)>> {
     if !have("pdftotext") {
         return None;
     }
@@ -533,6 +533,7 @@ fn numeric_columns_are_right_aligned_in_the_pdf() {
                 vec![text_cell("APAC"), text_cell("\u{2212}3")],
             ],
             align: Vec::new(),
+            spans: Vec::new(),
         }],
     };
     let Some(pdf) = pdf_of(&doc) else { return };
@@ -545,24 +546,6 @@ fn numeric_columns_are_right_aligned_in_the_pdf() {
     assert!((edge("\u{2212}3") - right).abs() < 0.5, "{words:?}");
     // The header follows its column.
     assert!((edge("Revenue") - right).abs() < 0.5, "{words:?}");
-}
-
-#[test]
-fn stated_alignment_beats_the_guess_in_the_pdf() {
-    let doc = Document {
-        title: "T".into(),
-        blocks: vec![Block::Table {
-            header: vec![text_cell("N")],
-            rows: vec![vec![text_cell("1,204,500")], vec![text_cell("77")]],
-            align: vec![Align::Left],
-        }],
-    };
-    let Some(pdf) = pdf_of(&doc) else { return };
-    let Some(words) = word_edges(&pdf) else {
-        return;
-    };
-    let edge = |w: &str| words.iter().find(|(_, t)| t == w).map(|(x, _)| *x).unwrap();
-    assert!(edge("1,204,500") - edge("77") > 20.0, "{words:?}");
 }
 
 #[test]
@@ -581,6 +564,7 @@ fn footnotes_become_a_notes_section() {
                 header: vec![vec![Inline::Text("H".into()), Inline::Note(note)]],
                 rows: Vec::new(),
                 align: Vec::new(),
+                spans: Vec::new(),
             },
         ],
     };

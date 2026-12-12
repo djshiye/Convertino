@@ -1,7 +1,7 @@
 //! Writes sheets as a minimal, valid ODS (OpenDocument spreadsheet).
 
 use super::doc::Pkg;
-use super::doc::xml_escape;
+use super::doc::{Slot, SpanMap, xml_escape};
 use super::table::{Cell, Sheet};
 use crate::protocol::WorkerError;
 
@@ -84,9 +84,11 @@ pub fn write(sheets: &[Sheet]) -> Result<Vec<u8>, WorkerError> {
             "<table:table-column table:number-columns-repeated=\"{width}\"/>"
         ));
         let header = super::table::looks_like_header(&s.rows);
+        let map = SpanMap::new(&s.spans, s.rows.len(), width);
         let mut empty_rows = 0usize;
         for (r, row) in s.rows.iter().enumerate() {
-            if row.iter().all(|c| matches!(c, Cell::Empty)) {
+            let merged = (0..width).any(|c| map.at(r, c) != Slot::Free);
+            if !merged && row.iter().all(|c| matches!(c, Cell::Empty)) {
                 empty_rows += 1;
                 if empty_rows <= MAX_EMPTY_RUN {
                     body.push_str("<table:table-row><table:table-cell/></table:table-row>");
@@ -95,8 +97,26 @@ pub fn write(sheets: &[Sheet]) -> Result<Vec<u8>, WorkerError> {
             }
             empty_rows = 0;
             body.push_str("<table:table-row>");
-            for c in row {
-                cell_xml(c, header && r == 0, &mut body);
+            for (i, c) in row.iter().enumerate() {
+                match map.at(r, i) {
+                    Slot::Covered(..) => body.push_str("<table:covered-table-cell/>"),
+                    Slot::Origin(cs, rs) => {
+                        let mut cell = String::new();
+                        cell_xml(c, header && r == 0, &mut cell);
+                        let span = format!(
+                            " table:number-columns-spanned=\"{cs}\" table:number-rows-spanned=\"{rs}\""
+                        );
+                        match cell.strip_prefix("<table:table-cell") {
+                            Some(rest) => {
+                                body.push_str("<table:table-cell");
+                                body.push_str(&span);
+                                body.push_str(rest);
+                            }
+                            None => body.push_str(&cell),
+                        }
+                    }
+                    Slot::Free => cell_xml(c, header && r == 0, &mut body),
+                }
             }
             body.push_str("</table:table-row>");
         }

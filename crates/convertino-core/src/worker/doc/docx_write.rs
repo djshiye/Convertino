@@ -1,11 +1,12 @@
 //! The document model as a minimal, valid DOCX package.
 
 use super::model::{
-    Align, Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, table_width,
+    Align, Block, Document, Inline, Inlines, Picture, PictureKind, Span, safe_url, table_width,
     xml_escape,
 };
 use super::picture::{Media, fit_size, pixel_size};
 use super::pkg::Pkg;
+use super::spans::{Slot, SpanMap};
 use crate::protocol::WorkerError;
 
 const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
@@ -215,7 +216,8 @@ impl W {
                     header,
                     rows,
                     align,
-                } => self.table(header, rows, align),
+                    spans,
+                } => self.table(header, rows, align, spans),
                 Block::Rule => self.out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"999999\"/></w:pBdr></w:pPr></w:p>"),
                 Block::Image(p) => {
                     if !self.picture(p, &ind, indent) {
@@ -297,8 +299,15 @@ impl W {
         }
     }
 
-    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>], align: &[Align]) {
+    fn table(
+        &mut self,
+        header: &[Inlines],
+        rows: &[Vec<Inlines>],
+        align: &[Align],
+        spans: &[Span],
+    ) {
         let width = table_width(header, rows).max(1);
+        let map = SpanMap::new(spans, rows.len() + 1, width);
         self.out.push_str("<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
         let col = 9000 / width;
         for _ in 0..width {
@@ -313,11 +322,39 @@ impl W {
             if n == 0 {
                 self.out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
             }
-            for c in 0..width {
+            let mut c = 0;
+            while c < width {
                 let empty = Vec::new();
                 let cell = row.get(c).unwrap_or(&empty);
+                // A merged cell is one `w:tc` however many columns it covers.
+                let (cs, merge) = match map.at(n, c) {
+                    Slot::Free => (1, ""),
+                    Slot::Origin(cs, rs) => (
+                        usize::from(cs),
+                        if rs > 1 {
+                            "<w:vMerge w:val=\"restart\"/>"
+                        } else {
+                            ""
+                        },
+                    ),
+                    // Below the top of a vertical merge: continue it.
+                    Slot::Covered(dr, 0) if dr > 0 => {
+                        let top = n - usize::from(dr);
+                        (map.cols_at(top, c), "<w:vMerge/>")
+                    }
+                    Slot::Covered(..) => {
+                        c += 1;
+                        continue;
+                    }
+                };
+                let span = if cs > 1 {
+                    format!("<w:gridSpan w:val=\"{cs}\"/>")
+                } else {
+                    String::new()
+                };
                 self.out.push_str(&format!(
-                    "<w:tc><w:tcPr><w:tcW w:w=\"{col}\" w:type=\"dxa\"/></w:tcPr>"
+                    "<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/>{span}{merge}</w:tcPr>",
+                    col * cs
                 ));
                 let jc = match align.get(c) {
                     Some(Align::Left) => "<w:jc w:val=\"left\"/>",
@@ -334,6 +371,7 @@ impl W {
                     },
                 );
                 self.out.push_str("</w:tc>");
+                c += cs;
             }
             self.out.push_str("</w:tr>");
         }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::builder::{Builder, Kind};
 use super::model::{Align, Document, MAX_PICTURE_BYTES, Picture, PictureData, PictureKind};
 use super::picture::css_points;
+use super::spans::MAX_COLS;
 use super::xml::{Elem, Ev, parse, part, part_bytes};
 use crate::protocol::WorkerError;
 
@@ -292,8 +293,27 @@ impl Reader<'_> {
                 self.b.begin(Kind::Row);
                 self.open.push("row");
             }
-            "table-cell" => {
+            "table-cell" | "covered-table-cell" => {
+                if e.name == "covered-table-cell"
+                    && let Some(n) = e
+                        .attr("number-columns-repeated")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                {
+                    for _ in 1..n.min(MAX_COLS) {
+                        self.b.begin(Kind::Cell);
+                        self.b.end();
+                    }
+                }
                 self.b.begin(Kind::Cell);
+                let num = |n: &str| e.attr(n).and_then(|v| v.trim().parse::<usize>().ok());
+                let (cols, rows) = (
+                    num("number-columns-spanned").unwrap_or(1),
+                    num("number-rows-spanned").unwrap_or(1),
+                );
+                // The covered cells are in the file already.
+                if cols > 1 || rows > 1 {
+                    self.b.cell_span(cols, rows, false);
+                }
                 self.open.push("cell");
             }
             "span" => {
@@ -397,7 +417,7 @@ impl Reader<'_> {
             "style" => self.style = None,
             "list-style" => self.list_style = None,
             "h" | "p" | "note" | "list" | "list-item" | "list-header" | "table" | "table-row"
-            | "table-cell" | "span" | "a" => {
+            | "table-cell" | "covered-table-cell" | "span" | "a" => {
                 let Some(kind) = self.open.pop() else {
                     return;
                 };

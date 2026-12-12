@@ -20,15 +20,18 @@ mod odt_write;
 mod pdf_write;
 mod picture;
 mod pkg;
+mod spans;
 mod txt_read;
 mod xml;
 
 pub(crate) use model::{
-    Align, Block, Document, Inline, Inlines, Picture, PictureKind, inline_text, safe_url,
+    Align, Block, Document, Inline, Inlines, Picture, PictureKind, Span, inline_text, safe_url,
     xml_escape,
 };
 pub(crate) use picture::{MAX_PIXELS, fit_size, jpeg_info};
 pub(crate) use pkg::Pkg;
+pub(crate) use spans::{Slot, SpanMap};
+pub(crate) use xml::{Elem as XmlElem, Ev as XmlEv, parse as parse_xml, part as xml_part};
 
 use crate::format::Format;
 use crate::protocol::WorkerError;
@@ -51,7 +54,13 @@ pub fn read(from: Format, data: &[u8], title: &str) -> Result<Document, WorkerEr
 }
 
 /// A table of cell texts as a document with one table in it.
+#[cfg(test)]
 pub fn table_document(title: &str, rows: Vec<Vec<String>>) -> Document {
+    table_document_spans(title, rows, Vec::new())
+}
+
+/// [`table_document`] with merged cells (row 0 is the first row).
+pub fn table_document_spans(title: &str, rows: Vec<Vec<String>>, spans: Vec<Span>) -> Document {
     let mut rows: Vec<Vec<Vec<Inline>>> = rows
         .into_iter()
         .map(|r| r.into_iter().map(|c| vec![Inline::Text(c)]).collect())
@@ -64,6 +73,7 @@ pub fn table_document(title: &str, rows: Vec<Vec<String>>) -> Document {
             header,
             rows,
             align: Vec::new(),
+            spans,
         }]
     };
     Document {
@@ -105,3 +115,5 @@ pub(crate) fn base64_for_tests(data: &[u8]) -> String {
 mod tests;
 #[cfg(test)]
 mod tests_notes;
+#[cfg(test)]
+mod tests_span;

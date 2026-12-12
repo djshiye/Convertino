@@ -6,7 +6,7 @@ use super::align::column_aligns;
 use super::layout::{Ctx, Layouter};
 use super::page::{MARGIN, Op};
 use super::text::{Line, Para, break_lines, min_width, natural_width};
-use crate::worker::doc::{Align, Inlines};
+use crate::worker::doc::{Align, Inlines, Slot, Span, SpanMap};
 
 /// Horizontal and vertical padding inside a cell.
 const HPAD: f32 = 4.0;
@@ -47,6 +47,8 @@ struct Row {
     cells: Vec<(Para, Vec<Line>)>,
     header: bool,
     aligns: Vec<Align>,
+    /// Columns each cell covers; 0 for a cell covered by the one before.
+    cols: Vec<usize>,
 }
 
 impl Row {
@@ -77,11 +79,19 @@ impl Layouter<'_, '_> {
             .collect()
     }
 
-    fn wrap_row(paras: Vec<Para>, widths: &[f32], header: bool, aligns: &[Align]) -> Row {
+    fn wrap_row(
+        paras: Vec<Para>,
+        widths: &[f32],
+        header: bool,
+        aligns: &[Align],
+        cols: Vec<usize>,
+    ) -> Row {
         let cells = paras
             .into_iter()
-            .zip(widths)
-            .map(|(p, w)| {
+            .enumerate()
+            .map(|(i, p)| {
+                let n = cols.get(i).copied().unwrap_or(1);
+                let w: f32 = widths.iter().skip(i).take(n).sum();
                 let lines = break_lines(&p.glyphs, (w - 2.0 * HPAD).max(4.0));
                 (p, lines)
             })
@@ -90,7 +100,19 @@ impl Layouter<'_, '_> {
             cells,
             header,
             aligns: aligns.to_vec(),
+            cols,
         }
+    }
+
+    /// Columns each cell of table row `n` covers (0 when covered).
+    fn row_cols(map: &SpanMap, n: usize, cols: usize) -> Vec<usize> {
+        (0..cols)
+            .map(|c| match map.at(n, c) {
+                Slot::Origin(cs, _) => usize::from(cs),
+                Slot::Covered(_, dc) if dc > 0 => 0,
+                _ => 1,
+            })
+            .collect()
     }
 
     pub fn table(
@@ -98,6 +120,7 @@ impl Layouter<'_, '_> {
         header: &[Inlines],
         rows: &[Vec<Inlines>],
         align: &[Align],
+        spans: &[Span],
         ctx: Ctx,
         depth: usize,
     ) {
@@ -111,6 +134,7 @@ impl Layouter<'_, '_> {
             return;
         }
         let aligns = column_aligns(align, rows, cols);
+        let map = SpanMap::new(spans, rows.len() + 1, cols);
         let size = if cols > 7 {
             8.0
         } else if cols > 4 {
@@ -128,11 +152,35 @@ impl Layouter<'_, '_> {
             .take(SAMPLE_ROWS)
             .map(|r| self.shape_row(r, cols, false, size))
             .collect();
-        for paras in std::iter::once(&head).chain(measured.iter()) {
+        // Merged cells: what they need beyond their columns is shared out.
+        let mut wide: Vec<(usize, usize, f32, f32)> = Vec::new();
+        for (r, paras) in std::iter::once(&head).chain(measured.iter()).enumerate() {
             for (i, para) in paras.iter().enumerate() {
-                if let (Some(n), Some(m)) = (natural.get_mut(i), min.get_mut(i)) {
-                    *n = n.max(natural_width(&para.glyphs));
-                    *m = m.max(min_width(&para.glyphs));
+                let cs = map.cols_at(r, i);
+                if matches!(map.at(r, i), Slot::Covered(..)) {
+                    continue;
+                }
+                let (nw, mw) = (natural_width(&para.glyphs), min_width(&para.glyphs));
+                if cs > 1 {
+                    wide.push((i, cs, nw, mw));
+                } else if let (Some(n), Some(m)) = (natural.get_mut(i), min.get_mut(i)) {
+                    *n = n.max(nw);
+                    *m = m.max(mw);
+                }
+            }
+        }
+        let pad = 2.0 * HPAD;
+        for (i, cs, nw, mw) in wide {
+            for (target, need) in [(&mut natural, nw), (&mut min, mw)] {
+                let have: f32 = target
+                    .iter()
+                    .skip(i)
+                    .take(cs)
+                    .map(|w| w.max(12.0) + pad)
+                    .sum();
+                let more = (need + pad - have).max(0.0) / cs as f32;
+                for w in target.iter_mut().skip(i).take(cs) {
+                    *w = w.max(12.0) + more;
                 }
             }
         }
@@ -151,7 +199,7 @@ impl Layouter<'_, '_> {
         }
         let x0 = if depth == 0 { MARGIN } else { ctx.x };
         let widths = column_widths(&natural, &min, avail.min(self.page_size().0 - x0 - MARGIN));
-        let head_row = Self::wrap_row(head, &widths, true, &aligns);
+        let head_row = Self::wrap_row(head, &widths, true, &aligns, Self::row_cols(&map, 0, cols));
         let head_h = head_row.height(lh);
         self.gap(4.0);
         let mut measured = measured.into_iter();
@@ -162,7 +210,13 @@ impl Layouter<'_, '_> {
             let paras = measured
                 .next()
                 .unwrap_or_else(|| self.shape_row(r, cols, false, size));
-            let row = Self::wrap_row(paras, &widths, false, &aligns);
+            let row = Self::wrap_row(
+                paras,
+                &widths,
+                false,
+                &aligns,
+                Self::row_cols(&map, n + 1, cols),
+            );
             self.place_row(&row, &head_row, head_h, x0, &widths, lh, n == 0);
         }
         if rows.is_empty() {
@@ -218,7 +272,13 @@ impl Layouter<'_, '_> {
         let h = (to - from) as f32 * lh + 2.0 * VPAD;
         let top = self.y;
         let mut x = x0;
-        for (i, ((para, lines), w)) in row.cells.iter().zip(widths).enumerate() {
+        for (i, ((para, lines), col_w)) in row.cells.iter().zip(widths).enumerate() {
+            let cs = row.cols.get(i).copied().unwrap_or(1);
+            if cs == 0 {
+                x += col_w;
+                continue;
+            }
+            let w = &widths.iter().skip(i).take(cs).sum::<f32>();
             let align = row.aligns.get(i).copied().unwrap_or_default();
             let page = self.page();
             if row.header {
@@ -251,7 +311,7 @@ impl Layouter<'_, '_> {
                 };
                 self.cell_line(x + HPAD + dx, base, size, glyphs);
             }
-            x += w;
+            x += col_w;
         }
         self.y += h;
     }

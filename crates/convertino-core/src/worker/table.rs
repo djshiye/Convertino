@@ -38,6 +38,8 @@ impl Cell {
 pub(crate) struct Sheet {
     pub name: String,
     pub rows: Vec<Vec<Cell>>,
+    /// Merged cells (row 0 is the first of `rows`).
+    pub spans: Vec<super::doc::Span>,
 }
 
 /// Formats a number without a needless ".0", using the shortest exact form.
@@ -140,6 +142,7 @@ fn read_csv(path: &Path, title: &str) -> WResult<Vec<Sheet>> {
         );
     }
     Ok(vec![Sheet {
+        spans: Vec::new(),
         name: title.to_owned(),
         rows,
     }])
@@ -147,6 +150,11 @@ fn read_csv(path: &Path, title: &str) -> WResult<Vec<Sheet>> {
 
 fn read_workbook(path: &Path) -> WResult<Vec<Sheet>> {
     let mut wb = calamine::open_workbook_auto(path).map_err(|_| WorkerError::Damaged)?;
+    let ods = if matches!(wb, calamine::Sheets::Ods(_)) {
+        super::merges::ods_regions(path)
+    } else {
+        Default::default()
+    };
     let mut sheets = Vec::new();
     let mut cells = 0usize;
     for name in wb.sheet_names() {
@@ -160,7 +168,8 @@ fn read_workbook(path: &Path) -> WResult<Vec<Sheet>> {
         }
         let formulas = wb.worksheet_formula(&name).ok();
         let rows = with_formula_values(&range, formulas.as_ref());
-        sheets.push(Sheet { name, rows });
+        let spans = super::merges::sheet_spans(&mut wb, &name, &range, &ods);
+        sheets.push(Sheet { name, rows, spans });
     }
     Ok(sheets)
 }
@@ -296,6 +305,7 @@ fn typed(sheets: Vec<Sheet>, from: Format) -> Vec<Sheet> {
         .into_iter()
         .map(|s| Sheet {
             name: s.name,
+            spans: s.spans,
             rows: s
                 .rows
                 .into_iter()
@@ -320,7 +330,7 @@ pub fn convert(job: &Job) -> WResult {
     let sheets = read(job.from, &job.input, &job.title)?;
     match job.to {
         Format::Csv => write_csv_result(job, &sheets),
-        Format::Xlsx => write_xlsx(&typed(sheets, job.from), &job.result_file()),
+        Format::Xlsx => super::xlsx_out::write_xlsx(&typed(sheets, job.from), &job.result_file()),
         Format::Ods => {
             let bytes = super::ods::write(&typed(sheets, job.from))?;
             std::fs::write(job.result_file(), bytes).map_err(|_| WorkerError::Failed)?;
@@ -358,7 +368,8 @@ fn sheets_document(title: &str, sheets: Vec<Sheet>) -> super::doc::Document {
                 vec![super::doc::Inline::Text(s.name.clone())],
             ));
         }
-        blocks.extend(super::doc::table_document(title, rows).blocks);
+        let spans = s.spans.clone();
+        blocks.extend(super::doc::table_document_spans(title, rows, spans).blocks);
     }
     super::doc::Document {
         title: title.to_owned(),
@@ -412,7 +423,7 @@ fn write_csv_result(job: &Job, sheets: &[Sheet]) -> WResult {
 }
 
 /// Excel sheet names: at most 31 characters, none of `[]:*?/\`, unique.
-fn excel_sheet_name(name: &str, used: &mut Vec<String>) -> String {
+pub(super) fn excel_sheet_name(name: &str, used: &mut Vec<String>) -> String {
     let clean: String = name
         .chars()
         .map(|c| if "[]:*?/\\".contains(c) { '_' } else { c })
@@ -441,45 +452,6 @@ pub(crate) fn looks_like_header(rows: &[Vec<Cell>]) -> bool {
             .is_some_and(|r| !r.is_empty() && r.iter().all(|c| matches!(c, Cell::Text(_))))
 }
 
-fn write_xlsx(sheets: &[Sheet], out: &Path) -> WResult {
-    use rust_xlsxwriter::{Format as XFormat, Workbook};
-    let fail = |_| WorkerError::Failed;
-    let mut wb = Workbook::new();
-    let bold = XFormat::new().set_bold();
-    let mut names = Vec::new();
-    for s in sheets {
-        let ws = wb.add_worksheet();
-        ws.set_name(excel_sheet_name(&s.name, &mut names))
-            .map_err(fail)?;
-        let header = looks_like_header(&s.rows);
-        for (r, row) in s.rows.iter().enumerate() {
-            let r = u32::try_from(r).map_err(|_| WorkerError::TooLarge)?;
-            for (c, cell) in row.iter().enumerate() {
-                let c = u16::try_from(c).map_err(|_| WorkerError::TooLarge)?;
-                let res = match cell {
-                    Cell::Empty => continue,
-                    Cell::Text(t) | Cell::Date(t) if header && r == 0 => {
-                        ws.write_string_with_format(r, c, t, &bold).map(|_| ())
-                    }
-                    Cell::Text(t) | Cell::Date(t) => ws.write_string(r, c, t).map(|_| ()),
-                    Cell::Number(n) => ws.write_number(r, c, *n).map(|_| ()),
-                    Cell::Bool(b) => ws.write_boolean(r, c, *b).map(|_| ()),
-                };
-                res.map_err(|_| WorkerError::TooLarge)?;
-            }
-        }
-        if header {
-            ws.set_freeze_panes(1, 0).map_err(fail)?;
-        }
-        ws.autofit();
-    }
-    if sheets.is_empty() {
-        wb.add_worksheet();
-    }
-    wb.save(out).map_err(fail)?;
-    ensure_output(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +459,7 @@ mod tests {
     fn sheet(name: &str, rows: &[&[&str]]) -> Sheet {
         Sheet {
             name: name.into(),
+            spans: Vec::new(),
             rows: rows
                 .iter()
                 .map(|r| r.iter().map(|c| Cell::Text((*c).into())).collect())

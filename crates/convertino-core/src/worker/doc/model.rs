@@ -44,11 +44,23 @@ pub enum Block {
         /// Column alignment; shorter than the table means `Default` for the
         /// rest.
         align: Vec<Align>,
+        /// Merged cells. The covered cells stay in the rows as empty cells.
+        spans: Vec<Span>,
     },
     /// A horizontal rule.
     Rule,
     /// A picture.
     Image(Picture),
+}
+
+/// A merged table cell: starts at `row` (0 is the header, 1 the first of
+/// `rows`) and `col`, and covers `cols` by `rows` cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub row: usize,
+    pub col: usize,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// How a table column is aligned.

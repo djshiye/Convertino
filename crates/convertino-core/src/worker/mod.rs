@@ -10,6 +10,7 @@ mod document;
 mod formula;
 mod image;
 mod media;
+mod merges;
 mod ods;
 mod pdf;
 mod pdf_out;
@@ -19,6 +20,7 @@ pub mod selftest;
 mod table;
 pub mod thumbnail;
 pub mod watchdog;
+mod xlsx_out;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

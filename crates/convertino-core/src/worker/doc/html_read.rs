@@ -221,6 +221,13 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                             if let Some(a) = cell_align(el.attr("align"), el.attr("style")) {
                                 b.cell_align(a);
                             }
+                            let num =
+                                |n: &str| el.attr(n).and_then(|v| v.trim().parse::<usize>().ok());
+                            let (cols, rows) =
+                                (num("colspan").unwrap_or(1), num("rowspan").unwrap_or(1));
+                            if cols > 1 || rows > 1 {
+                                b.cell_span(cols, rows, true);
+                            }
                             opened = 1;
                         }
                         "strong" | "b" => {

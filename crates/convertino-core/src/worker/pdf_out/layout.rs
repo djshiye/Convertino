@@ -338,7 +338,8 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 header,
                 rows,
                 align,
-            } => self.table(header, rows, align, ctx, depth),
+                spans,
+            } => self.table(header, rows, align, spans, ctx, depth),
             Block::Rule => {
                 self.ensure(8.0);
                 let y = self.y + 3.0;

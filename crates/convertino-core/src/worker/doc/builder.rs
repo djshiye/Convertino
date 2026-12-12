@@ -5,6 +5,7 @@ use super::model::{
     Align, Block, Document, Inline, Inlines, MAX_DEPTH, Picture, blocks_to_inlines,
 };
 use super::picture::Budget;
+use super::spans::{CellSpec, MAX_COLS, VMerge, expand_row, resolve};
 
 /// Most footnotes one document keeps.
 pub const MAX_NOTES: usize = 10_000;
@@ -64,6 +65,13 @@ struct Frame {
     row_aligns: Vec<Vec<Align>>,
     /// Row: this row's cell alignments so far. Cell: its own alignment.
     cell_aligns: Vec<Align>,
+    /// Cell: its span. Row: the span of each cell so far.
+    cell_spec: CellSpec,
+    specs: Vec<CellSpec>,
+    /// Table: (row, column, span) of each merged cell.
+    merged: Vec<(usize, usize, CellSpec)>,
+    /// Table: rows still to come that each column is taken for.
+    busy: Vec<u16>,
 }
 
 impl Frame {
@@ -78,6 +86,10 @@ impl Frame {
             table_align: None,
             row_aligns: Vec::new(),
             cell_aligns: Vec::new(),
+            cell_spec: CellSpec::default(),
+            specs: Vec::new(),
+            merged: Vec::new(),
+            busy: Vec::new(),
         }
     }
 }
@@ -237,6 +249,7 @@ impl Builder {
                 blocks_to_inlines(blocks, &mut cell);
                 let cell = trim(cell);
                 let align = f.cell_aligns.first().copied().unwrap_or_default();
+                let spec = f.cell_spec;
                 let top = self.top();
                 if let Some(row) = top.rows.last_mut() {
                     row.push(cell);
@@ -244,12 +257,18 @@ impl Builder {
                     top.rows.push(vec![cell]);
                 }
                 top.cell_aligns.push(align);
+                top.specs.push(spec);
             }
             Kind::Row => {
                 let cells = f.rows.pop().unwrap_or_default();
+                let aligns = std::mem::take(&mut f.cell_aligns);
+                let specs = std::mem::take(&mut f.specs);
                 let top = self.top();
+                let row = top.rows.len();
+                let (cells, aligns) =
+                    expand_row(cells, aligns, &specs, row, &mut top.merged, &mut top.busy);
                 top.rows.push(cells);
-                top.row_aligns.push(std::mem::take(&mut f.cell_aligns));
+                top.row_aligns.push(aligns);
             }
             Kind::Table => {
                 let mut rows: Vec<Vec<Inlines>> = f.rows;
@@ -258,13 +277,27 @@ impl Builder {
                     .table_align
                     .take()
                     .unwrap_or_else(|| usual_aligns(&aligns));
+                let mut merged = std::mem::take(&mut f.merged);
+                // Rows dropped for being empty shift the ones after them.
+                let mut kept = 0;
+                let mut at = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    at.push(kept);
+                    kept += usize::from(!r.is_empty());
+                }
+                for m in &mut merged {
+                    m.0 = at.get(m.0).copied().unwrap_or(usize::MAX);
+                }
                 rows.retain(|r| !r.is_empty());
                 if !rows.is_empty() {
+                    let ncols = rows.iter().map(Vec::len).max().unwrap_or(0);
+                    let spans = resolve(&merged, rows.len(), ncols);
                     let header = rows.remove(0);
                     self.push_block(Block::Table {
                         header,
                         rows,
                         align,
+                        spans,
                     });
                 }
             }
@@ -407,6 +440,28 @@ impl Builder {
             && f.cell_aligns.is_empty()
         {
             f.cell_aligns.push(a);
+        }
+    }
+
+    /// States how many columns and rows the open cell covers. With `pad`
+    /// the covered cells are added after it; readers whose format lists
+    /// them (ODT) leave it off.
+    pub fn cell_span(&mut self, cols: usize, rows: usize, pad: bool) {
+        if let Some(f) = self.stack.iter_mut().rev().find(|f| f.kind == Kind::Cell) {
+            f.cell_spec.cols = cols.clamp(1, MAX_COLS) as u16;
+            f.cell_spec.rows = rows.clamp(1, MAX_COLS) as u16;
+            f.cell_spec.pad = pad;
+        }
+    }
+
+    /// States that the open cell starts or continues a vertical merge.
+    pub fn cell_vmerge(&mut self, restart: bool) {
+        if let Some(f) = self.stack.iter_mut().rev().find(|f| f.kind == Kind::Cell) {
+            f.cell_spec.vmerge = if restart {
+                VMerge::Restart
+            } else {
+                VMerge::Continue
+            };
         }
     }
 

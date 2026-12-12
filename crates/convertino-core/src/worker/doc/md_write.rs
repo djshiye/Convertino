@@ -172,6 +172,7 @@ fn block<'a>(b: &'a Block, cx: &mut Cx<'a>) -> String {
             header,
             rows,
             align,
+            ..
         } => {
             let width = super::model::table_width(header, rows).max(1);
             let mut line = |r: &'a [Inlines]| {

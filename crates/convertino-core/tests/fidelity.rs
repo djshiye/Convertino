@@ -379,3 +379,132 @@ fn our_documents_keep_their_words() {
         renders_alike(&pdf, &dir.path().join(format!("{from}-render")));
     }
 }
+
+/// Words of the first page with their box (xMin, yMin, xMax, yMax), in
+/// points, from `pdftotext -bbox`.
+fn word_boxes(pdf: &Path) -> Vec<(String, [f32; 4])> {
+    let o = Command::new("pdftotext")
+        .args(["-bbox", "-f", "1", "-l", "1"])
+        .arg(pdf)
+        .arg("-")
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&o.stdout).into_owned();
+    s.lines()
+        .filter(|l| l.contains("<word"))
+        .map(|l| {
+            let attr = |k: &str| -> f32 {
+                let at = l.find(&format!("{k}=\"")).unwrap() + k.len() + 2;
+                l[at..].split('"').next().unwrap().parse().unwrap()
+            };
+            let text = l.split('>').nth(1).unwrap().split('<').next().unwrap();
+            (
+                text.to_owned(),
+                [attr("xMin"), attr("yMin"), attr("xMax"), attr("yMax")],
+            )
+        })
+        .collect()
+}
+
+fn word<'a>(words: &'a [(String, [f32; 4])], text: &str) -> &'a [f32; 4] {
+    &words
+        .iter()
+        .find(|(t, _)| t == text)
+        .unwrap_or_else(|| panic!("{text} not in {words:?}"))
+        .1
+}
+
+/// x of the rightmost dark pixel (a table border) between two heights of
+/// the first page, rendered at 72 dpi so pixels are points.
+fn rightmost_ink(pdf: &Path, dir: &Path, y0: f32, y1: f32) -> f32 {
+    std::fs::create_dir_all(dir).unwrap();
+    let st = Command::new("pdftoppm")
+        .args(["-gray", "-r", "72", "-f", "1", "-l", "1"])
+        .arg(pdf)
+        .arg(dir.join("p"))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let pgm = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "pgm"))
+        .unwrap();
+    let data = std::fs::read(pgm).unwrap();
+    // "P5\n<w> <h>\n255\n" and then one byte per pixel.
+    let mut at = 0;
+    let mut fields = Vec::new();
+    while fields.len() < 4 {
+        while data[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let start = at;
+        while !data[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        fields.push(String::from_utf8_lossy(&data[start..at]).into_owned());
+    }
+    at += 1;
+    let (w, h): (usize, usize) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
+    let px = &data[at..];
+    let mut best = 0.0f32;
+    for y in (y0.floor().max(0.0) as usize)..(y1.ceil() as usize).min(h) {
+        for x in 0..w {
+            if px[y * w + x] < 200 {
+                best = best.max(x as f32);
+            }
+        }
+    }
+    best
+}
+
+#[test]
+fn merged_cells_span_in_the_output() {
+    if !poppler() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+
+    // lo.docx: "Merged A+B" (gridSpan 2) over a "C" column; the next rows
+    // have three cells, 1 2 3. C sits over 3, not over 2, and there is no
+    // fourth, empty column.
+    let pdf = convert("docx", "pdf", &fidelity("lo.docx"), dir.path());
+    let w = word_boxes(&pdf);
+    let (merged, ab) = (word(&w, "Merged"), word(&w, "A+B"));
+    let c = w
+        .iter()
+        .find(|(t, b)| t == "C" && (b[1] - merged[1]).abs() < 1.0)
+        .map(|(_, b)| b)
+        .unwrap_or_else(|| panic!("C in the header row: {w:?}"));
+    let below = |t: &str| {
+        w.iter()
+            .filter(|(s, b)| s == t && b[1] > merged[3] && b[1] < merged[3] + 60.0)
+            .map(|(_, b)| *b)
+            .next()
+            .unwrap_or_else(|| panic!("{t} below the header in {w:?}"))
+    };
+    let (one, two, three) = (below("1"), below("2"), below("3"));
+    // The merged text starts over column 1 and runs over to column 2's area.
+    assert!((merged[0] - one[0]).abs() < 8.0, "{w:?}");
+    assert!(ab[2] > one[2] && c[0] > ab[2], "{w:?}");
+    // C is over column 3 (both are left aligned there).
+    assert!(
+        (c[0] - three[0]).abs() < 1.0,
+        "C over 2 instead of 3: {w:?}"
+    );
+    assert!(c[0] > two[2], "{w:?}");
+
+    // book.xlsx: G1:H1 holds "Merged header", on one line, and the table
+    // ends right after it: the merged cell is not a narrow column with an
+    // empty one beside it.
+    let pdf = convert("xlsx", "pdf", &fidelity("book.xlsx"), dir.path());
+    let w = word_boxes(&pdf);
+    let (m, h) = (word(&w, "Merged"), word(&w, "header"));
+    assert!((m[1] - h[1]).abs() < 1.0, "split over two lines: {w:?}");
+    let edge = rightmost_ink(&pdf, &dir.path().join("xlsx-pgm"), m[1], m[3]);
+    assert!(
+        edge - h[2] < 10.0,
+        "empty column after the merged cell: text ends {} border at {edge}",
+        h[2]
+    );
+}

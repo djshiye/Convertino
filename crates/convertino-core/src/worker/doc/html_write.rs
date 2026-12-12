@@ -2,6 +2,7 @@
 
 use super::model::{Align, Block, Document, Inline, Inlines, safe_url, xml_escape};
 use super::picture::base64_encode;
+use super::spans::{Slot, SpanMap};
 
 /// Footnotes met so far, in order; they are listed after the body.
 #[derive(Default)]
@@ -99,22 +100,47 @@ fn blocks<'a>(bs: &'a [Block], out: &mut String, cx: &mut Notes<'a>) {
                 header,
                 rows,
                 align,
+                spans,
             } => {
-                out.push_str("<table>\n<thead><tr>");
-                for (i, c) in header.iter().enumerate() {
-                    out.push_str(&format!("<th{}>", align_attr(align.get(i))));
-                    inlines(c, out, cx);
-                    out.push_str("</th>");
-                }
-                out.push_str("</tr></thead>\n<tbody>\n");
-                for r in rows {
+                let ncols = rows
+                    .iter()
+                    .map(Vec::len)
+                    .chain([header.len()])
+                    .max()
+                    .unwrap_or(0);
+                let map = SpanMap::new(spans, rows.len() + 1, ncols);
+                let mut row = |n: usize, cells: &'a [Inlines], tag: &str, out: &mut String| {
                     out.push_str("<tr>");
-                    for (i, c) in r.iter().enumerate() {
-                        out.push_str(&format!("<td{}>", align_attr(align.get(i))));
+                    for (i, c) in cells.iter().enumerate() {
+                        let extra = match map.at(n, i) {
+                            Slot::Covered(..) => continue,
+                            Slot::Origin(cs, rs) => format!(
+                                "{}{}",
+                                if cs > 1 {
+                                    format!(" colspan=\"{cs}\"")
+                                } else {
+                                    String::new()
+                                },
+                                if rs > 1 {
+                                    format!(" rowspan=\"{rs}\"")
+                                } else {
+                                    String::new()
+                                },
+                            ),
+                            Slot::Free => String::new(),
+                        };
+                        out.push_str(&format!("<{tag}{}{extra}>", align_attr(align.get(i))));
                         inlines(c, out, cx);
-                        out.push_str("</td>");
+                        out.push_str(&format!("</{tag}>"));
                     }
-                    out.push_str("</tr>\n");
+                    out.push_str("</tr>");
+                };
+                out.push_str("<table>\n<thead>");
+                row(0, header, "th", out);
+                out.push_str("</thead>\n<tbody>\n");
+                for (n, r) in rows.iter().enumerate() {
+                    row(n + 1, r, "td", out);
+                    out.push('\n');
                 }
                 out.push_str("</tbody>\n</table>\n");
             }

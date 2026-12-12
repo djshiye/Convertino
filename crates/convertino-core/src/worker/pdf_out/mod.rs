@@ -18,6 +18,8 @@ mod text;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_span;
+#[cfg(test)]
 pub(crate) use tests::assert_text_extracts;
 
 use std::collections::BTreeSet;

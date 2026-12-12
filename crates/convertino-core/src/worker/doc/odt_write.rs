@@ -1,10 +1,12 @@
 //! The document model as a minimal, valid ODT package.
 
 use super::model::{
-    Align, Block, Document, Inline, Inlines, Picture, safe_url, table_width, xml_clean, xml_escape,
+    Align, Block, Document, Inline, Inlines, Picture, Span, safe_url, table_width, xml_clean,
+    xml_escape,
 };
 use super::picture::{Media, fit_size, pixel_size};
 use super::pkg::Pkg;
+use super::spans::{Slot, SpanMap};
 use crate::protocol::WorkerError;
 
 /// Text width of the page (16.6 cm) and the tallest picture, in points.
@@ -225,7 +227,8 @@ impl W {
                     header,
                     rows,
                     align,
-                } => self.table(header, rows, align),
+                    spans,
+                } => self.table(header, rows, align, spans),
                 Block::Rule => self
                     .out
                     .push_str("<text:p text:style-name=\"Horizontal_20_Line\"/>"),
@@ -263,9 +266,16 @@ impl W {
         true
     }
 
-    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>], align: &[Align]) {
+    fn table(
+        &mut self,
+        header: &[Inlines],
+        rows: &[Vec<Inlines>],
+        align: &[Align],
+        spans: &[Span],
+    ) {
         self.tables += 1;
         let width = table_width(header, rows).max(1);
+        let map = SpanMap::new(spans, rows.len() + 1, width);
         self.out.push_str(&format!(
             "<table:table table:name=\"Table{}\" table:style-name=\"Tbl\"><table:table-column table:number-columns-repeated=\"{width}\"/>",
             self.tables
@@ -282,8 +292,18 @@ impl W {
                 let empty = Vec::new();
                 let cell = row.get(c).unwrap_or(&empty);
                 let style = if n == 0 { "CellH" } else { "Cell" };
+                let extra = match map.at(n, c) {
+                    Slot::Covered(..) => {
+                        self.out.push_str("<table:covered-table-cell/>");
+                        continue;
+                    }
+                    Slot::Origin(cs, rs) => format!(
+                        " table:number-columns-spanned=\"{cs}\" table:number-rows-spanned=\"{rs}\""
+                    ),
+                    Slot::Free => String::new(),
+                };
                 self.out.push_str(&format!(
-                    "<table:table-cell table:style-name=\"{style}\" office:value-type=\"string\">"
+                    "<table:table-cell table:style-name=\"{style}\" office:value-type=\"string\"{extra}>"
                 ));
                 let para = match align.get(c) {
                     Some(Align::Left) => "TL",

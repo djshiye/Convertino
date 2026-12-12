@@ -331,6 +331,11 @@ impl Reader<'_> {
                 }
                 self.b.begin(Kind::Table);
             }
+            "gridSpan" => {
+                let n = val.and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+                self.b.cell_span(n, 1, true);
+            }
+            "vMerge" => self.b.cell_vmerge(matches!(val, Some("restart"))),
             "tr" => self.b.begin(Kind::Row),
             "tc" => self.b.begin(Kind::Cell),
             "p" => self.paras.push(Para::default()),
