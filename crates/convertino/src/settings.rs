@@ -111,6 +111,45 @@ fn schema_settings() -> Option<gio::Settings> {
     ))
 }
 
+/// The file that stands in for `shortcut-bound` when no schema is installed.
+fn bound_marker() -> PathBuf {
+    glib::user_config_dir()
+        .join("convertino")
+        .join("shortcut-bound")
+}
+
+/// True once the user has approved the global shortcut. Kept apart from
+/// [`Settings`] so a stale copy can never clear it.
+pub fn shortcut_bound() -> bool {
+    match schema_settings() {
+        Some(s) if has_key(&s, "shortcut-bound") => s.boolean("shortcut-bound"),
+        Some(_) => false,
+        None => bound_marker().exists(),
+    }
+}
+
+/// Remembers that the user approved the global shortcut.
+pub fn set_shortcut_bound() {
+    match schema_settings() {
+        Some(s) if has_key(&s, "shortcut-bound") => {
+            let _ = s.set_boolean("shortcut-bound", true);
+            gio::Settings::sync();
+        }
+        Some(_) => {}
+        None => {
+            let m = bound_marker();
+            if let Some(dir) = m.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(m, b"");
+        }
+    }
+}
+
+fn has_key(s: &gio::Settings, key: &str) -> bool {
+    s.settings_schema().is_some_and(|sc| sc.has_key(key))
+}
+
 impl Settings {
     /// Loads the settings, or defaults when there are none yet.
     pub fn load() -> Self {

@@ -36,6 +36,11 @@
       <default>false</default>
       <summary>The first-run dialog was shown</summary>
     </key>
+    <key name="shortcut-bound" type="b">
+      <default>false</default>
+      <summary>The global shortcut was approved once</summary>
+      <description>Each new portal session binds it again, which GNOME does without asking.</description>
+    </key>
     <key name="last-targets" type="a{ss}">
       <default>{}</default>
       <summary>Last target format for each input format</summary>

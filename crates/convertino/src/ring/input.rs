@@ -136,13 +136,13 @@ impl Ring {
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         drop.set_preload(true);
         let weak = self.weak();
-        drop.connect_enter(move |_, x, y| {
+        // The ring is placed from the first drag motion, not from `enter`:
+        // on GNOME 51 a drag that is already under way when the ring maps
+        // enters at (0, 0), and the real position follows one motion later.
+        drop.connect_enter(move |_, _, _| {
             let Some(i) = weak.upgrade() else {
                 return gdk::DragAction::empty();
             };
-            if !i.stage.has_pointer() {
-                i.stage.set_pointer(Some((x as f32, y as f32)));
-            }
             let r = Ring(i);
             if r.phase_is(|p| matches!(p, Phase::Converting { .. })) {
                 return gdk::DragAction::empty();
@@ -176,6 +176,9 @@ impl Ring {
             let Some(i) = weak.upgrade() else {
                 return gdk::DragAction::empty();
             };
+            if !i.stage.has_pointer() {
+                i.stage.set_pointer(Some((x as f32, y as f32)));
+            }
             let r = Ring(i);
             let (a, rad) = r.0.stage.compass_at(x, y);
             let lit = r.pick(a, rad, true);

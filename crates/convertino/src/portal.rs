@@ -151,6 +151,7 @@ impl Shortcuts {
         let conn = gio::bus_get_future(gio::BusType::Session)
             .await
             .map_err(|_| PortalError::Unavailable)?;
+        register_host_app(&conn).await;
         // The `version` property doubles as the "is the portal there" test.
         let version = with_timeout(conn.call_future(
             Some(DESKTOP),
@@ -232,6 +233,25 @@ impl Shortcuts {
             .await;
         if let Ok(r) = listed {
             *self.0.trigger.borrow_mut() = parse_trigger(&r);
+            if self.0.trigger.borrow().is_some() {
+                crate::settings::set_shortcut_bound();
+            }
+        }
+        // A new session starts with nothing bound. Once the user has
+        // approved the shortcut, binding it again is silent on GNOME.
+        if self.0.trigger.borrow().is_none() && crate::settings::shortcut_bound() {
+            let again = self
+                .request(
+                    &conn,
+                    SHORTCUTS_IFACE,
+                    "BindShortcuts",
+                    |tok| bind_params(&session, tok),
+                    Some(QUICK),
+                )
+                .await;
+            if let Ok(r) = again {
+                *self.0.trigger.borrow_mut() = parse_trigger(&r);
+            }
         }
         self.set_state(State::Ready);
         self.changed();
@@ -263,31 +283,20 @@ impl Shortcuts {
     pub async fn bind(&self) -> Result<Option<String>, PortalError> {
         self.settled().await;
         let (conn, session) = self.session()?;
-        let shortcut: Vec<(String, HashMap<String, glib::Variant>)> = vec![(
-            SHORTCUT_ID.to_owned(),
-            HashMap::from([
-                ("description".to_owned(), SHORTCUT_DESCRIPTION.to_variant()),
-                (
-                    "preferred_trigger".to_owned(),
-                    PREFERRED_TRIGGER.to_variant(),
-                ),
-            ]),
-        )];
         let results = self
             .request(
                 &conn,
                 SHORTCUTS_IFACE,
                 "BindShortcuts",
-                |tok| {
-                    let session = object_path(&session);
-                    let opts = dict(&[("handle_token", tok.to_variant())]);
-                    tuple([session, shortcut.to_variant(), "".to_variant(), opts])
-                },
+                |tok| bind_params(&session, tok),
                 // The user may take as long as they like.
                 None,
             )
             .await?;
         let trigger = parse_trigger(&results);
+        if trigger.is_some() {
+            crate::settings::set_shortcut_bound();
+        }
         *self.0.trigger.borrow_mut() = trigger.clone();
         self.changed();
         Ok(trigger)
@@ -489,6 +498,27 @@ fn object_path(p: &str) -> glib::Variant {
         .unwrap_or_else(|_| "/".to_variant())
 }
 
+/// `BindShortcuts (o session, a(sa{sv}) shortcuts, s parent, a{sv} opts)`.
+fn bind_params(session: &str, token: &str) -> glib::Variant {
+    let shortcut: Vec<(String, HashMap<String, glib::Variant>)> = vec![(
+        SHORTCUT_ID.to_owned(),
+        HashMap::from([
+            ("description".to_owned(), SHORTCUT_DESCRIPTION.to_variant()),
+            (
+                "preferred_trigger".to_owned(),
+                PREFERRED_TRIGGER.to_variant(),
+            ),
+        ]),
+    )];
+    let opts = dict(&[("handle_token", token.to_variant())]);
+    tuple([
+        object_path(session),
+        shortcut.to_variant(),
+        "".to_variant(),
+        opts,
+    ])
+}
+
 fn session_and_opts(session: &str, token: &str) -> glib::Variant {
     let opts = dict(&[("handle_token", token.to_variant())]);
     tuple([object_path(session), opts])
@@ -523,6 +553,7 @@ fn parse_trigger(results: &glib::VariantDict) -> Option<String> {
             .lookup::<String>("trigger_description")
             .ok()
             .flatten()
+            .map(|t| keys_of(&t))
             .filter(|t| !t.is_empty());
         if t.is_some() {
             return t;
@@ -531,59 +562,33 @@ fn parse_trigger(results: &glib::VariantDict) -> Option<String> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn request_path_follows_the_portal_rules() {
-        assert_eq!(
-            request_path(":1.42", "tok"),
-            "/org/freedesktop/portal/desktop/request/1_42/tok"
-        );
+/// Tells the portal who we are when not sandboxed. Portals find a Flatpak's
+/// app ID themselves; a host process must register it, as its first portal
+/// call, or GNOME 51 refuses GlobalShortcuts with "An app id is required".
+/// GTK does this for the full app, but the light resident has no GTK.
+/// "Already registered" and older portals without the registry are fine.
+async fn register_host_app(conn: &gio::DBusConnection) {
+    if std::path::Path::new("/.flatpak-info").exists() {
+        return;
     }
-
-    fn shortcuts_results(trigger: &str, id: &str) -> glib::VariantDict {
-        let props: HashMap<String, glib::Variant> =
-            HashMap::from([("trigger_description".into(), trigger.to_variant())]);
-        let shortcuts = vec![(id.to_owned(), props)].to_variant();
-        let d = glib::VariantDict::new(None);
-        d.insert_value("shortcuts", &shortcuts);
-        d
-    }
-
-    #[test]
-    fn trigger_is_read_from_the_bind_result() {
-        let r = shortcuts_results("Super+Alt+C", "open");
-        assert_eq!(parse_trigger(&r).as_deref(), Some("Super+Alt+C"));
-        assert_eq!(parse_trigger(&shortcuts_results("X", "other")), None);
-        assert_eq!(parse_trigger(&shortcuts_results("", "open")), None);
-        assert_eq!(parse_trigger(&glib::VariantDict::new(None)), None);
-    }
-
-    #[test]
-    fn activated_gives_the_token() {
-        let opts = dict(&[("activation_token", "tok-123".to_variant())]);
-        let p = tuple([
-            object_path("/s/1"),
-            "open".to_variant(),
-            5u64.to_variant(),
-            opts,
-        ]);
-        assert_eq!(
-            parse_activated(&p),
-            Some(("/s/1".into(), "open".into(), Some("tok-123".into())))
-        );
-        let p = tuple([
-            object_path("/s/1"),
-            "open".to_variant(),
-            5u64.to_variant(),
-            dict(&[]),
-        ]);
-        assert_eq!(
-            parse_activated(&p),
-            Some(("/s/1".into(), "open".into(), None))
-        );
-        assert_eq!(parse_activated(&"junk".to_variant()), None);
-    }
+    let empty: HashMap<String, glib::Variant> = HashMap::new();
+    let _ = with_timeout(conn.call_future(
+        Some(DESKTOP),
+        PORTAL_PATH,
+        "org.freedesktop.host.portal.Registry",
+        "Register",
+        Some(&(crate::APP_ID, empty).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        -1,
+    ))
+    .await;
 }
+
+#[path = "portal_keys.rs"]
+mod keys;
+use keys::keys_of;
+
+#[cfg(test)]
+#[path = "portal_tests.rs"]
+mod tests;

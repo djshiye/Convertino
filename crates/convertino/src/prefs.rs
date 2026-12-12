@@ -128,6 +128,8 @@ fn build_page(
 
     let row = adw::ActionRow::new();
     row.set_title("Open Convertino");
+    // The subtitle shows keys the portal reports ("<Alt><Super>c"): plain text.
+    row.set_use_markup(false);
     row.set_activatable(true);
     row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     let refresh_row = {

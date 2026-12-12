@@ -7,7 +7,7 @@ mod pointer;
 mod render;
 mod results;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -92,6 +92,9 @@ struct State {
     loaded_at: Option<Instant>,
     /// Waiting for the window to become active to announce the open.
     pending_announce: Option<glib::SignalHandlerId>,
+    /// Bumped on every open and close, so a delayed fade-in of an earlier
+    /// open never runs after the ring was closed again.
+    fade_epoch: u64,
 }
 
 struct Inner {
@@ -103,6 +106,20 @@ struct Inner {
     state: RefCell<State>,
     settings: RefCell<Settings>,
 }
+
+/// How long GNOME Shell's window-open zoom needs to settle: at 90 ms its
+/// ease-out-expo curve is 98.4% of the way, so what is left is a few pixels.
+const SHELL_ZOOM_SETTLE: Duration = Duration::from_millis(90);
+
+/// When to fade in anyway if the pointer position never arrives.
+const PLACE_DEADLINE: Duration = Duration::from_millis(350);
+
+/// When to fade in anyway if the window never becomes active.
+const ACTIVE_FALLBACK: Duration = Duration::from_millis(300);
+
+/// Opacity while Shell's zoom plays: 1% is under 3 levels of 255 on any
+/// background, so nothing shows, but GTK still draws and GNOME maps it.
+const INVISIBLE: f64 = 0.01;
 
 /// The ring window. Cheap to clone.
 #[derive(Clone)]
@@ -297,12 +314,15 @@ impl Ring {
         {
             self.reset();
         }
-        if !i.window.is_visible() {
-            i.window.set_opacity(0.0);
+        let fresh = !i.window.is_visible();
+        if fresh {
+            // Not 0: GTK draws nothing for a fully transparent window, so
+            // GNOME would not map it (and start its zoom) until the fade.
+            i.window.set_opacity(INVISIBLE);
         }
         i.window.maximize();
         i.window.present();
-        self.fade(1.0, 120, false);
+        self.fade_in(fresh);
         let st = self.phase();
         // With files, the "loaded" announcement follows instead.
         if st == Phase::Idle && !with_files {
@@ -347,7 +367,89 @@ impl Ring {
         if self.phase_is(|p| matches!(p, Phase::Success | Phase::Error)) {
             self.reset();
         }
+        self.0.state.borrow_mut().fade_epoch += 1;
         self.fade(0.0, 100, true);
+    }
+
+    /// Fades the ring in (spec 6: opacity only, 120 ms). GNOME Shell zooms
+    /// every newly mapped window in from its bottom edge (150 ms,
+    /// ease-out-expo), which would fly the ring up from below the pointer
+    /// (spike S8, recorded on GNOME 51). So a fresh window stays clear until
+    /// that zoom has settled, and only our fade is seen, at the pointer.
+    /// Wedges take input from the first frame either way.
+    fn fade_in(&self, fresh: bool) {
+        let epoch = {
+            let mut s = self.0.state.borrow_mut();
+            s.fade_epoch += 1;
+            s.fade_epoch
+        };
+        if !fresh {
+            self.fade(1.0, 120, false);
+            return;
+        }
+        let deadline = Instant::now() + PLACE_DEADLINE;
+        let animated = gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+        if !animated {
+            // No zoom to wait for; still wait for the pointer.
+            self.fade_when_placed(epoch, deadline);
+            return;
+        }
+        // Shell starts its zoom when it maps the window, and with the
+        // activation token it focuses the window at that same moment. So
+        // count from the window becoming active (a cold open can take a
+        // while to get there), with a fallback if it never does.
+        let started = Rc::new(Cell::new(false));
+        let start = {
+            let (ring, started) = (self.clone(), started.clone());
+            move |after: Duration| {
+                if started.replace(true) {
+                    return;
+                }
+                let ring = ring.clone();
+                glib::timeout_add_local_once(after, move || {
+                    ring.fade_when_placed(epoch, deadline);
+                });
+            }
+        };
+        let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let id = self.0.window.connect_is_active_notify({
+            let (start, handler) = (start.clone(), handler.clone());
+            move |w| {
+                if w.is_active() {
+                    start(SHELL_ZOOM_SETTLE);
+                    if let Some(h) = handler.take() {
+                        w.disconnect(h);
+                    }
+                }
+            }
+        });
+        handler.set(Some(id));
+        let window = self.0.window.clone();
+        glib::timeout_add_local_once(ACTIVE_FALLBACK, move || {
+            start(Duration::ZERO);
+            if let Some(h) = handler.take() {
+                window.disconnect(h);
+            }
+        });
+    }
+
+    /// Fades in once the ring sits at the pointer. GNOME reports where the
+    /// pointer is only when it enters the window, which can come a little
+    /// after the window is shown; fading in before that would show the ring
+    /// at the screen centre and then jump (seen on GNOME 51). After
+    /// `deadline` it fades in anyway, e.g. when the pointer is on the top bar.
+    fn fade_when_placed(&self, epoch: u64, deadline: Instant) {
+        if self.0.state.borrow().fade_epoch != epoch {
+            return;
+        }
+        if self.0.stage.has_pointer() || Instant::now() >= deadline {
+            self.fade(1.0, 120, false);
+            return;
+        }
+        let this = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(8), move || {
+            this.fade_when_placed(epoch, deadline);
+        });
     }
 
     fn fade(&self, to: f64, ms: u32, then_hide: bool) {
