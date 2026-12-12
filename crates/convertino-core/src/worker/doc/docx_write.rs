@@ -1,0 +1,304 @@
+//! The document model as a minimal, valid DOCX package.
+
+use super::model::{Block, Document, Inline, Inlines, safe_url, table_width, xml_escape};
+use super::pkg::Pkg;
+use crate::protocol::WorkerError;
+
+const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+
+const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>"#;
+
+const ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#;
+
+fn heading_style(n: u8) -> String {
+    let size = [40, 32, 28, 26, 24, 22]
+        .get(usize::from(n) - 1)
+        .copied()
+        .unwrap_or(22);
+    format!(
+        "<w:style w:type=\"paragraph\" w:styleId=\"Heading{n}\"><w:name w:val=\"heading {n}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"280\" w:after=\"100\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"{size}\"/></w:rPr></w:style>",
+        n - 1
+    )
+}
+
+fn styles() -> String {
+    let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
+    s.push_str(&format!("<w:styles {NS}>"));
+    s.push_str("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/><w:lang w:val=\"en-US\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"140\" w:line=\"276\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>");
+    s.push_str("<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>");
+    for n in 1..=6 {
+        s.push_str(&heading_style(n));
+    }
+    s.push_str("<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"BBBBBB\"/></w:pBdr></w:pPr><w:rPr><w:i/><w:color w:val=\"555555\"/></w:rPr></w:style>");
+    s.push_str("<w:style w:type=\"paragraph\" w:styleId=\"Code\"><w:name w:val=\"Code\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F3F3F3\"/><w:spacing w:after=\"140\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/><w:sz w:val=\"20\"/></w:rPr></w:style>");
+    s.push_str("<w:style w:type=\"character\" w:styleId=\"CodeChar\"><w:name w:val=\"Code Char\"/><w:rPr><w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/><w:sz w:val=\"20\"/></w:rPr></w:style>");
+    s.push_str("<w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:rPr><w:color w:val=\"1C5FB5\"/><w:u w:val=\"single\"/></w:rPr></w:style>");
+    s.push_str("<w:style w:type=\"table\" w:styleId=\"TableGrid\"><w:name w:val=\"Table Grid\"/><w:basedOn w:val=\"TableNormal\"/><w:tblPr><w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/></w:tblBorders><w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>");
+    s.push_str("<w:style w:type=\"table\" w:default=\"1\" w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/><w:tblPr><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>");
+    s.push_str("</w:styles>");
+    s
+}
+
+/// Bullet and numbered level definitions, plus one number instance per
+/// numbered list so each starts at 1.
+fn numbering(ordered_lists: usize) -> String {
+    let mut s = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:numbering {NS}>"
+    );
+    for (id, bullet) in [(0, true), (1, false)] {
+        s.push_str(&format!(
+            "<w:abstractNum w:abstractNumId=\"{id}\"><w:multiLevelType w:val=\"hybridMultilevel\"/>"
+        ));
+        for l in 0..9 {
+            let left = 720 * (l + 1);
+            let (fmt, text) = if bullet {
+                ("bullet".to_owned(), "\u{2022}".to_owned())
+            } else {
+                ("decimal".to_owned(), format!("%{}.", l + 1))
+            };
+            s.push_str(&format!("<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{fmt}\"/><w:lvlText w:val=\"{text}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{left}\" w:hanging=\"360\"/></w:pPr></w:lvl>"));
+        }
+        s.push_str("</w:abstractNum>");
+    }
+    s.push_str("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
+    for n in 0..ordered_lists {
+        s.push_str(&format!(
+            "<w:num w:numId=\"{}\"><w:abstractNumId w:val=\"1\"/>",
+            n + 2
+        ));
+        for l in 0..9 {
+            s.push_str(&format!(
+                "<w:lvlOverride w:ilvl=\"{l}\"><w:startOverride w:val=\"1\"/></w:lvlOverride>"
+            ));
+        }
+        s.push_str("</w:num>");
+    }
+    s.push_str("</w:numbering>");
+    s
+}
+
+#[derive(Clone, Copy, Default)]
+struct Fmt {
+    bold: bool,
+    italic: bool,
+    code: bool,
+    link: bool,
+}
+
+#[derive(Default)]
+struct W {
+    out: String,
+    links: Vec<String>,
+    ordered_lists: usize,
+}
+
+impl W {
+    fn run(&mut self, text: &str, f: Fmt) {
+        let mut props = String::new();
+        if f.link {
+            props.push_str("<w:rStyle w:val=\"Hyperlink\"/>");
+        } else if f.code {
+            props.push_str("<w:rStyle w:val=\"CodeChar\"/>");
+        }
+        if f.bold {
+            props.push_str("<w:b/>");
+        }
+        if f.italic {
+            props.push_str("<w:i/>");
+        }
+        let rpr = if props.is_empty() {
+            String::new()
+        } else {
+            format!("<w:rPr>{props}</w:rPr>")
+        };
+        // Tabs and line ends become Word's own elements.
+        for (n, line) in xml_escape(text).split('\n').enumerate() {
+            if n > 0 {
+                self.out.push_str(&format!("<w:r>{rpr}<w:br/></w:r>"));
+            }
+            for (m, part) in line.split('\t').enumerate() {
+                if m > 0 {
+                    self.out.push_str(&format!("<w:r>{rpr}<w:tab/></w:r>"));
+                }
+                if !part.is_empty() {
+                    self.out.push_str(&format!(
+                        "<w:r>{rpr}<w:t xml:space=\"preserve\">{part}</w:t></w:r>"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn inlines(&mut self, items: &[Inline], f: Fmt) {
+        for i in items {
+            match i {
+                Inline::Text(t) => self.run(t, f),
+                Inline::Strong(c) => self.inlines(c, Fmt { bold: true, ..f }),
+                Inline::Emph(c) => self.inlines(c, Fmt { italic: true, ..f }),
+                Inline::Code(t) => self.run(t, Fmt { code: true, ..f }),
+                Inline::LineBreak => self.out.push_str("<w:r><w:br/></w:r>"),
+                Inline::Link { text, url } => match safe_url(url) {
+                    Some(u) => {
+                        self.links.push(u.to_owned());
+                        let id = self.links.len() + 2;
+                        self.out
+                            .push_str(&format!("<w:hyperlink r:id=\"rId{id}\" w:history=\"1\">"));
+                        self.inlines(text, Fmt { link: true, ..f });
+                        self.out.push_str("</w:hyperlink>");
+                    }
+                    None => self.inlines(text, f),
+                },
+            }
+        }
+    }
+
+    fn para(&mut self, ppr: &str, items: &[Inline], f: Fmt) {
+        self.out.push_str("<w:p>");
+        if !ppr.is_empty() {
+            self.out.push_str(&format!("<w:pPr>{ppr}</w:pPr>"));
+        }
+        self.inlines(items, f);
+        self.out.push_str("</w:p>");
+    }
+
+    fn blocks(&mut self, bs: &[Block], indent: usize) {
+        let ind = if indent > 0 {
+            format!("<w:ind w:left=\"{}\"/>", 720 * indent)
+        } else {
+            String::new()
+        };
+        for b in bs {
+            match b {
+                Block::Heading(l, i) => {
+                    let n = (*l).clamp(1, 6);
+                    self.para(&format!("<w:pStyle w:val=\"Heading{n}\"/>{ind}"), i, Fmt::default());
+                }
+                Block::Paragraph(i) => self.para(&ind, i, Fmt::default()),
+                Block::List { ordered, items } => self.list(*ordered, items, indent),
+                Block::CodeBlock(t) => {
+                    let items = [Inline::Text(t.clone())];
+                    self.para(&format!("<w:pStyle w:val=\"Code\"/>{ind}"), &items, Fmt::default());
+                }
+                Block::Quote(c) => self.quote(c, indent),
+                Block::Table { header, rows } => self.table(header, rows),
+                Block::Rule => self.out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"999999\"/></w:pBdr></w:pPr></w:p>"),
+                Block::Image(alt) => {
+                    let items = [Inline::Text(alt.clone())];
+                    self.para(&ind, &items, Fmt { italic: true, ..Fmt::default() });
+                }
+            }
+        }
+    }
+
+    fn quote(&mut self, bs: &[Block], indent: usize) {
+        let ppr = format!(
+            "<w:pStyle w:val=\"Quote\"/><w:ind w:left=\"{}\"/>",
+            720 * (indent + 1)
+        );
+        for b in bs {
+            match b {
+                Block::Paragraph(i) | Block::Heading(_, i) => self.para(&ppr, i, Fmt::default()),
+                Block::Quote(c) => self.quote(c, indent + 1),
+                other => self.blocks(std::slice::from_ref(other), indent + 1),
+            }
+        }
+    }
+
+    fn list(&mut self, ordered: bool, items: &[Vec<Block>], depth: usize) {
+        let ilvl = depth.min(8);
+        let num_id = if ordered {
+            self.ordered_lists += 1;
+            self.ordered_lists + 1
+        } else {
+            1
+        };
+        let numpr =
+            format!("<w:numPr><w:ilvl w:val=\"{ilvl}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>");
+        for item in items {
+            let mut rest = item.as_slice();
+            match rest.split_first() {
+                Some((Block::Paragraph(i) | Block::Heading(_, i), tail)) => {
+                    self.para(&numpr, i, Fmt::default());
+                    rest = tail;
+                }
+                _ => self.para(&numpr, &[], Fmt::default()),
+            }
+            for b in rest {
+                match b {
+                    Block::List { ordered, items } => self.list(*ordered, items, depth + 1),
+                    other => self.blocks(std::slice::from_ref(other), depth + 1),
+                }
+            }
+        }
+    }
+
+    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>]) {
+        let width = table_width(header, rows).max(1);
+        self.out.push_str("<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
+        let col = 9000 / width;
+        for _ in 0..width {
+            self.out.push_str(&format!("<w:gridCol w:w=\"{col}\"/>"));
+        }
+        self.out.push_str("</w:tblGrid>");
+        for (n, row) in std::iter::once(header)
+            .chain(rows.iter().map(Vec::as_slice))
+            .enumerate()
+        {
+            self.out.push_str("<w:tr>");
+            if n == 0 {
+                self.out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+            }
+            for c in 0..width {
+                let empty = Vec::new();
+                let cell = row.get(c).unwrap_or(&empty);
+                self.out.push_str(&format!(
+                    "<w:tc><w:tcPr><w:tcW w:w=\"{col}\" w:type=\"dxa\"/></w:tcPr>"
+                ));
+                self.para(
+                    "",
+                    cell,
+                    Fmt {
+                        bold: n == 0,
+                        ..Fmt::default()
+                    },
+                );
+                self.out.push_str("</w:tc>");
+            }
+            self.out.push_str("</w:tr>");
+        }
+        // Word wants a paragraph after a table.
+        self.out.push_str("</w:tbl><w:p/>");
+    }
+}
+
+/// Writes the document as a DOCX file.
+pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
+    let mut w = W::default();
+    w.blocks(&doc.blocks, 0);
+    let mut rels = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>",
+    );
+    for (n, url) in w.links.iter().enumerate() {
+        rels.push_str(&format!("<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", n + 3, xml_escape(url)));
+    }
+    rels.push_str("</Relationships>");
+    let document = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document {NS}><w:body>{}<w:p/><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+        w.out
+    );
+    let core = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>{}</dc:title></cp:coreProperties>",
+        xml_escape(&doc.title)
+    );
+    let mut pkg = Pkg::new();
+    pkg.add("[Content_Types].xml", CONTENT_TYPES)?;
+    pkg.add("_rels/.rels", ROOT_RELS)?;
+    pkg.add("word/document.xml", &document)?;
+    pkg.add("word/_rels/document.xml.rels", &rels)?;
+    pkg.add("word/styles.xml", &styles())?;
+    pkg.add("word/numbering.xml", &numbering(w.ordered_lists))?;
+    pkg.add("docProps/core.xml", &core)?;
+    pkg.finish()
+}

@@ -1,0 +1,256 @@
+//! The document model as a minimal, valid ODT package.
+
+use super::model::{
+    Block, Document, Inline, Inlines, safe_url, table_width, xml_clean, xml_escape,
+};
+use super::pkg::Pkg;
+use crate::protocol::WorkerError;
+
+const MIMETYPE: &str = "application/vnd.oasis.opendocument.text";
+
+const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"";
+
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
+
+fn styles() -> String {
+    let mut s = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS} office:version=\"1.3\"><office:styles>"
+    );
+    s.push_str("<style:default-style style:family=\"paragraph\"><style:paragraph-properties fo:margin-bottom=\"0.2cm\" fo:line-height=\"125%\"/><style:text-properties fo:font-size=\"11pt\" fo:font-family=\"Calibri\"/></style:default-style>");
+    s.push_str(
+        "<style:style style:name=\"Standard\" style:family=\"paragraph\" style:class=\"text\"/>",
+    );
+    for (n, size) in [(1, 20), (2, 16), (3, 14), (4, 13), (5, 12), (6, 11)] {
+        s.push_str(&format!("<style:style style:name=\"Heading_20_{n}\" style:display-name=\"Heading {n}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:next-style-name=\"Standard\" style:default-outline-level=\"{n}\" style:class=\"text\"><style:paragraph-properties fo:margin-top=\"0.45cm\" fo:margin-bottom=\"0.2cm\" fo:keep-with-next=\"always\"/><style:text-properties fo:font-size=\"{size}pt\" fo:font-weight=\"bold\"/></style:style>"));
+    }
+    s.push_str("<style:style style:name=\"Quotations\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:class=\"html\"><style:paragraph-properties fo:margin-left=\"1cm\" fo:border-left=\"1.5pt solid #bbbbbb\" fo:padding-left=\"0.3cm\"/><style:text-properties fo:font-style=\"italic\" fo:color=\"#555555\"/></style:style>");
+    s.push_str("<style:style style:name=\"Preformatted_20_Text\" style:display-name=\"Preformatted Text\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:class=\"html\"><style:paragraph-properties fo:background-color=\"#f3f3f3\" fo:padding=\"0.1cm\"/><style:text-properties fo:font-family=\"'Courier New'\" fo:font-size=\"10pt\"/></style:style>");
+    s.push_str("<style:style style:name=\"Table_20_Contents\" style:display-name=\"Table Contents\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:class=\"extra\"/>");
+    s.push_str("<style:style style:name=\"Horizontal_20_Line\" style:display-name=\"Horizontal Line\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:class=\"html\"><style:paragraph-properties fo:border-bottom=\"0.5pt solid #999999\" fo:margin-bottom=\"0.3cm\"/></style:style>");
+    s.push_str("<style:style style:name=\"Internet_20_link\" style:display-name=\"Internet link\" style:family=\"text\"><style:text-properties fo:color=\"#1c5fb5\" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"/></style:style>");
+    s.push_str("</office:styles><office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"21cm\" fo:page-height=\"29.7cm\" fo:margin-top=\"2cm\" fo:margin-bottom=\"2cm\" fo:margin-left=\"2.2cm\" fo:margin-right=\"2.2cm\"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"pm1\"/></office:master-styles></office:document-styles>");
+    s
+}
+
+/// Automatic styles: spans by (bold, italic, code), lists, tables.
+fn auto_styles() -> String {
+    let mut s = String::from("<office:automatic-styles>");
+    for bits in 1..8u8 {
+        let mut props = String::new();
+        if bits & 1 != 0 {
+            props.push_str(" fo:font-weight=\"bold\"");
+        }
+        if bits & 2 != 0 {
+            props.push_str(" fo:font-style=\"italic\"");
+        }
+        if bits & 4 != 0 {
+            props.push_str(" fo:font-family=\"'Courier New'\"");
+        }
+        s.push_str(&format!("<style:style style:name=\"S{bits}\" style:family=\"text\"><style:text-properties{props}/></style:style>"));
+    }
+    for (name, bullet) in [("LB", true), ("LN", false)] {
+        s.push_str(&format!("<text:list-style style:name=\"{name}\">"));
+        for l in 1..=9 {
+            let left = 0.8 * f64::from(l);
+            let props = format!(
+                "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" text:list-tab-stop-position=\"{left:.2}cm\" fo:text-indent=\"-0.6cm\" fo:margin-left=\"{left:.2}cm\"/></style:list-level-properties>"
+            );
+            if bullet {
+                s.push_str(&format!("<text:list-level-style-bullet text:level=\"{l}\" text:bullet-char=\"\u{2022}\">{props}</text:list-level-style-bullet>"));
+            } else {
+                s.push_str(&format!("<text:list-level-style-number text:level=\"{l}\" style:num-suffix=\".\" style:num-format=\"1\">{props}</text:list-level-style-number>"));
+            }
+        }
+        s.push_str("</text:list-style>");
+    }
+    s.push_str("<style:style style:name=\"Tbl\" style:family=\"table\"><style:table-properties style:width=\"16.6cm\" table:align=\"margins\" fo:margin-bottom=\"0.3cm\"/></style:style>");
+    s.push_str("<style:style style:name=\"Cell\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.1cm\" fo:border=\"0.5pt solid #999999\"/></style:style>");
+    s.push_str("<style:style style:name=\"CellH\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.1cm\" fo:border=\"0.5pt solid #999999\" fo:background-color=\"#f3f3f3\"/></style:style>");
+    s.push_str("</office:automatic-styles>");
+    s
+}
+
+/// Text with ODF's rules for spaces, tabs and line ends.
+fn text(s: &str, out: &mut String) {
+    let mut spaces = 0usize;
+    let flush = |n: &mut usize, out: &mut String| {
+        if *n > 0 {
+            if *n == 1 {
+                out.push(' ');
+            } else {
+                out.push_str(&format!("<text:s text:c=\"{n}\"/>"));
+            }
+            *n = 0;
+        }
+    };
+    for c in xml_clean(s).chars() {
+        match c {
+            ' ' => spaces += 1,
+            '\t' => {
+                flush(&mut spaces, out);
+                out.push_str("<text:tab/>");
+            }
+            '\n' | '\r' => {
+                flush(&mut spaces, out);
+                if c == '\n' {
+                    out.push_str("<text:line-break/>");
+                }
+            }
+            c => {
+                flush(&mut spaces, out);
+                match c {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    c => out.push(c),
+                }
+            }
+        }
+    }
+    flush(&mut spaces, out);
+}
+
+fn inlines(items: &[Inline], bits: u8, out: &mut String) {
+    let span = |bits: u8, out: &mut String, f: &mut dyn FnMut(&mut String)| {
+        if bits == 0 {
+            f(out);
+        } else {
+            out.push_str(&format!("<text:span text:style-name=\"S{bits}\">"));
+            f(out);
+            out.push_str("</text:span>");
+        }
+    };
+    for i in items {
+        match i {
+            Inline::Text(t) => span(bits, out, &mut |o| text(t, o)),
+            Inline::Strong(c) => inlines(c, bits | 1, out),
+            Inline::Emph(c) => inlines(c, bits | 2, out),
+            Inline::Code(t) => span(bits | 4, out, &mut |o| text(t, o)),
+            Inline::LineBreak => out.push_str("<text:line-break/>"),
+            Inline::Link { text: t, url } => match safe_url(url) {
+                Some(u) => {
+                    out.push_str(&format!(
+                        "<text:a xlink:type=\"simple\" xlink:href=\"{}\" text:style-name=\"Internet_20_link\">",
+                        xml_escape(u)
+                    ));
+                    inlines(t, bits, out);
+                    out.push_str("</text:a>");
+                }
+                None => inlines(t, bits, out),
+            },
+        }
+    }
+}
+
+struct W {
+    out: String,
+    tables: usize,
+}
+
+impl W {
+    fn para(&mut self, style: &str, items: &[Inline], bits: u8) {
+        self.out
+            .push_str(&format!("<text:p text:style-name=\"{style}\">"));
+        inlines(items, bits, &mut self.out);
+        self.out.push_str("</text:p>");
+    }
+
+    fn blocks(&mut self, bs: &[Block], quote: bool) {
+        let para_style = if quote { "Quotations" } else { "Standard" };
+        for b in bs {
+            match b {
+                Block::Heading(l, i) => {
+                    let n = (*l).clamp(1, 6);
+                    self.out.push_str(&format!(
+                        "<text:h text:style-name=\"Heading_20_{n}\" text:outline-level=\"{n}\">"
+                    ));
+                    inlines(i, 0, &mut self.out);
+                    self.out.push_str("</text:h>");
+                }
+                Block::Paragraph(i) => self.para(para_style, i, 0),
+                Block::List { ordered, items } => {
+                    let style = if *ordered { "LN" } else { "LB" };
+                    self.out
+                        .push_str(&format!("<text:list text:style-name=\"{style}\">"));
+                    for item in items {
+                        self.out.push_str("<text:list-item>");
+                        if item.is_empty() {
+                            self.out.push_str("<text:p text:style-name=\"Standard\"/>");
+                        }
+                        self.blocks(item, quote);
+                        self.out.push_str("</text:list-item>");
+                    }
+                    self.out.push_str("</text:list>");
+                }
+                Block::CodeBlock(t) => {
+                    self.para("Preformatted_20_Text", &[Inline::Text(t.clone())], 0);
+                }
+                Block::Quote(c) => self.blocks(c, true),
+                Block::Table { header, rows } => self.table(header, rows),
+                Block::Rule => self
+                    .out
+                    .push_str("<text:p text:style-name=\"Horizontal_20_Line\"/>"),
+                Block::Image(alt) => self.para(para_style, &[Inline::Text(alt.clone())], 2),
+            }
+        }
+    }
+
+    fn table(&mut self, header: &[Inlines], rows: &[Vec<Inlines>]) {
+        self.tables += 1;
+        let width = table_width(header, rows).max(1);
+        self.out.push_str(&format!(
+            "<table:table table:name=\"Table{}\" table:style-name=\"Tbl\"><table:table-column table:number-columns-repeated=\"{width}\"/>",
+            self.tables
+        ));
+        for (n, row) in std::iter::once(header)
+            .chain(rows.iter().map(Vec::as_slice))
+            .enumerate()
+        {
+            if n == 0 {
+                self.out.push_str("<table:table-header-rows>");
+            }
+            self.out.push_str("<table:table-row>");
+            for c in 0..width {
+                let empty = Vec::new();
+                let cell = row.get(c).unwrap_or(&empty);
+                let style = if n == 0 { "CellH" } else { "Cell" };
+                self.out.push_str(&format!(
+                    "<table:table-cell table:style-name=\"{style}\" office:value-type=\"string\">"
+                ));
+                self.para("Table_20_Contents", cell, u8::from(n == 0));
+                self.out.push_str("</table:table-cell>");
+            }
+            self.out.push_str("</table:table-row>");
+            if n == 0 {
+                self.out.push_str("</table:table-header-rows>");
+            }
+        }
+        self.out.push_str("</table:table>");
+    }
+}
+
+/// Writes the document as an ODT file.
+pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
+    let mut w = W {
+        out: String::new(),
+        tables: 0,
+    };
+    w.blocks(&doc.blocks, false);
+    let content = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content {NS} office:version=\"1.3\">{}<office:body><office:text>{}</office:text></office:body></office:document-content>",
+        auto_styles(),
+        w.out
+    );
+    let meta = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-meta {NS} office:version=\"1.3\"><office:meta><dc:title>{}</dc:title></office:meta></office:document-meta>",
+        xml_escape(&doc.title)
+    );
+    let mut pkg = Pkg::new();
+    pkg.add_stored("mimetype", MIMETYPE)?;
+    pkg.add("META-INF/manifest.xml", MANIFEST)?;
+    pkg.add("content.xml", &content)?;
+    pkg.add("styles.xml", &styles())?;
+    pkg.add("meta.xml", &meta)?;
+    pkg.finish()
+}

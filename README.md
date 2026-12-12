@@ -46,10 +46,14 @@ If none of these can start, nothing runs, and the ring says how to fix it.
 
 ## Build and install
 
-Needs Rust 1.88+, GTK 4.14+, libadwaita 1.5+, and Bubblewrap or Linux 5.13+ (Landlock). Conversions use
-these tools when present; a format whose tool is missing is simply not offered:
-FFmpeg (audio, video), Pandoc (Markdown, HTML), LibreOffice (DOCX, ODT, ODS,
-PDF output), Poppler (PDF input) and libheif (HEIC).
+Needs Rust 1.92+, GTK 4.14+, libadwaita 1.5+, and Bubblewrap or Linux 5.13+ (Landlock). Documents and
+spreadsheets (Markdown, HTML, text, DOCX, ODT, CSV, XLSX, XLS, ODS, and PDF
+output) are converted by Convertino itself and need only an installed font.
+Some conversions use outside tools when present; a format whose tool is
+missing is simply not offered: FFmpeg (audio, video), Poppler (PDF input) and
+libheif (HEIC). LibreOffice is optional: when installed it is used for the
+best-looking DOCX/ODT to PDF and for Excel/OpenDocument sheet conversions, and
+nothing is lost when it is missing.
 
 The packages you need are listed in one place, `build-aux/deps.sh`. This
 command prints the install line for your computer:
@@ -90,7 +94,7 @@ Run `convertino` once from the app grid to set up the shortcut, or run
 
 The Flatpak is the supported way to run Convertino. It has no network access,
 and it can see only your Downloads folder and the files you give it. It brings
-its own copies of FFmpeg, Pandoc and the other tools, so you do not install
+its own copies of FFmpeg, Poppler and the other tools, so you do not install
 them.
 
 Build and install it from this folder (needs `flatpak` and `flatpak-builder`,

@@ -231,8 +231,8 @@ modules:
   # ---- Documents ----------------------------------------------------------
 
   - name: poppler
-    # `pdftoppm` (PDF pages to pictures) and `pdftohtml` (PDF to Word, with
-    # Pandoc). Only the command line tools; no Qt, GLib, network or signing.
+    # `pdftoppm` (PDF pages to pictures) and `pdftotext` (PDF to Word, which
+    # Convertino writes itself). Only the command line tools; no Qt, GLib, network or signing.
     # Cairo, fontconfig, freetype and the picture libraries come from the
     # GNOME runtime.
     buildsystem: cmake-ninja
@@ -261,24 +261,6 @@ modules:
         # tarball Debian verifies with the release signature).
         url: https://poppler.freedesktop.org/poppler-26.11.0.tar.xz
         sha256: 41c32680160addf5a8dd7a830e4869c01e9f6bee1abb91e44fabd1ba9d7828fb
-
-  - name: pandoc
-    # The official static program from the Pandoc project (no Haskell build).
-    # Checked: the amd64 file is a statically linked ELF and runs.
-    buildsystem: simple
-    build-commands:
-      - install -Dm755 bin/pandoc /app/bin/pandoc
-    sources:
-      - type: archive
-        only-arches: [x86_64]
-        url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz
-        sha256: c5f4720cdefb3f7bdc5d07202ef579feef0d1370773c873804dd8fdaa8c4f1b8
-        strip-components: 1
-      - type: archive
-        only-arches: [aarch64]
-        url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-arm64.tar.gz
-        sha256: c692f3d78a415741bbbac4cdbbbe26fa7edca1f43d2301b982fbf4009cc8cf7f
-        strip-components: 1
 
   # ---- The app ------------------------------------------------------------
 

@@ -26,7 +26,7 @@ Not granted: network, home folder, whole filesystem.
 
 | Tool | Path |
 |---|---|
-| `ffmpeg`, `ffprobe`, `pandoc`, `pdftoppm`, `pdftohtml`, `heif-convert` | `/app/bin` |
+| `ffmpeg`, `ffprobe`, `pdftoppm`, `pdftotext`, `heif-convert` | `/app/bin` |
 | `convertino-worker` | `/app/libexec` |
 | `soffice` (LibreOffice, from the Office add-on) | `/app/office/bin/soffice` |
 

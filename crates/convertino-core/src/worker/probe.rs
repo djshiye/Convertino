@@ -75,7 +75,7 @@ pub fn sample(c: Capability) -> Vec<u8> {
     match c {
         Capability::HeicDecode => HEIC.to_vec(),
         Capability::AvifDecode => AVIF.to_vec(),
-        Capability::Pandoc => b"# Hi\n\nHello *there*.\n".to_vec(),
+        Capability::Document => b"# Hi\n\nHello *there*, **friend**.\n".to_vec(),
         Capability::Office => b"Hi\n".to_vec(),
         Capability::PdfRender | Capability::PdfText => pdf(),
         Capability::Encode(f) if f.family() == crate::Family::Audio => wav(),
@@ -102,6 +102,14 @@ pub fn probe(c: Capability, scratch: &Path) -> WResult {
         out_dir: out.clone(),
         title: "Sample".into(),
     };
+    if c == Capability::Office {
+        // LibreOffice itself, not the Rust fallback `run` would use.
+        let produced = super::document::office_convert(&job.input, from, to)?;
+        return super::move_file(
+            &produced,
+            &out.join(format!("{RESULT_NAME}.{}", to.extension())),
+        );
+    }
     run(&job, &mut Quiet)?;
     let file = out.join(format!("{RESULT_NAME}.{}", to.extension()));
     super::ensure_output(&file).or_else(|_| {
@@ -158,15 +166,20 @@ mod tests {
     #[test]
     fn probes_run_the_real_conversion() {
         let d = tempfile::tempdir().unwrap();
-        if crate::tools::find(crate::Tool::Pandoc).is_some() {
-            assert_eq!(probe(Capability::Pandoc, d.path()), Ok(()));
-            assert!(d.path().join("probe-out/result.html").is_file());
+        // Fonts are needed to lay out a PDF; without any, the probe fails
+        // cleanly instead of producing nothing.
+        match probe(Capability::Document, d.path()) {
+            Ok(()) => {
+                let pdf = std::fs::read(d.path().join("probe-out/result.pdf")).unwrap();
+                assert!(pdf.starts_with(b"%PDF"));
+            }
+            Err(e) => assert_eq!(e, WorkerError::NoFonts),
         }
         // A scratch "folder" under a plain file can't be created.
         let file = d.path().join("file");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(
-            probe(Capability::Pandoc, &file.join("scratch")),
+            probe(Capability::Document, &file.join("scratch")),
             Err(WorkerError::Failed)
         );
     }

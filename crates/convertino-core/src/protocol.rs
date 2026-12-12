@@ -39,6 +39,8 @@ pub enum WorkerError {
     NoAudio,
     /// Text was asked for but the PDF has no text layer.
     NoText,
+    /// No fonts were found to lay out a document.
+    NoFonts,
     /// The job used more memory than allowed and was stopped.
     OutOfMemory,
     /// The job ran out of time and was stopped.
@@ -58,6 +60,7 @@ impl WorkerError {
             WorkerError::Failed => "failed".into(),
             WorkerError::NoAudio => "no-audio".into(),
             WorkerError::NoText => "no-text".into(),
+            WorkerError::NoFonts => "no-fonts".into(),
             WorkerError::OutOfMemory => "out-of-memory".into(),
             WorkerError::TimedOut => "timed-out".into(),
             WorkerError::Sandbox => "sandbox".into(),
@@ -72,6 +75,7 @@ impl WorkerError {
             "failed" => WorkerError::Failed,
             "no-audio" => WorkerError::NoAudio,
             "no-text" => WorkerError::NoText,
+            "no-fonts" => WorkerError::NoFonts,
             "out-of-memory" => WorkerError::OutOfMemory,
             "timed-out" => WorkerError::TimedOut,
             "sandbox" => WorkerError::Sandbox,
@@ -92,6 +96,7 @@ impl WorkerError {
             WorkerError::Failed => ConvertError::Failed,
             WorkerError::NoAudio => ConvertError::NoAudio,
             WorkerError::NoText => ConvertError::NoText,
+            WorkerError::NoFonts => ConvertError::NoFonts,
             WorkerError::OutOfMemory => ConvertError::OutOfMemory,
             WorkerError::TimedOut => ConvertError::TimedOut,
             WorkerError::Sandbox => ConvertError::SandboxUnavailable,

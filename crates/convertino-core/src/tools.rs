@@ -13,14 +13,12 @@ pub enum Tool {
     Ffmpeg,
     /// FFprobe, ships with FFmpeg, for reading media details.
     Ffprobe,
-    /// Pandoc, for Markdown, HTML and documents.
-    Pandoc,
     /// LibreOffice in headless mode, for office documents and PDF export.
     LibreOffice,
     /// Poppler's `pdftoppm`, for PDF pages to pictures.
     Pdftoppm,
-    /// Poppler's `pdftohtml`, for PDF text and pictures.
-    Pdftohtml,
+    /// Poppler's `pdftotext`, for the text of a PDF.
+    Pdftotext,
     /// libheif's `heif-convert`, for HEIC and AVIF photos.
     HeifConvert,
 }
@@ -30,10 +28,9 @@ impl Tool {
     pub const ALL: &'static [Tool] = &[
         Tool::Ffmpeg,
         Tool::Ffprobe,
-        Tool::Pandoc,
         Tool::LibreOffice,
         Tool::Pdftoppm,
-        Tool::Pdftohtml,
+        Tool::Pdftotext,
         Tool::HeifConvert,
     ];
 
@@ -42,10 +39,9 @@ impl Tool {
         match self {
             Tool::Ffmpeg => &["ffmpeg"],
             Tool::Ffprobe => &["ffprobe"],
-            Tool::Pandoc => &["pandoc"],
             Tool::LibreOffice => &["soffice", "libreoffice"],
             Tool::Pdftoppm => &["pdftoppm"],
-            Tool::Pdftohtml => &["pdftohtml"],
+            Tool::Pdftotext => &["pdftotext"],
             Tool::HeifConvert => &["heif-convert", "heif-dec"],
         }
     }
@@ -54,9 +50,8 @@ impl Tool {
     pub fn package_name(self) -> &'static str {
         match self {
             Tool::Ffmpeg | Tool::Ffprobe => "FFmpeg",
-            Tool::Pandoc => "Pandoc",
             Tool::LibreOffice => "LibreOffice",
-            Tool::Pdftoppm | Tool::Pdftohtml => "Poppler utilities (poppler-utils)",
+            Tool::Pdftoppm | Tool::Pdftotext => "Poppler utilities (poppler-utils)",
             Tool::HeifConvert => "libheif tools (libheif-tools)",
         }
     }
@@ -130,13 +125,13 @@ mod tests {
     fn finds_only_executables() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().to_str().unwrap().to_owned();
-        assert_eq!(find_in(Tool::Pandoc, &[&d]), None);
-        let p = dir.path().join("pandoc");
+        assert_eq!(find_in(Tool::Ffprobe, &[&d]), None);
+        let p = dir.path().join("ffprobe");
         std::fs::write(&p, "#!/bin/sh\n").unwrap();
-        assert_eq!(find_in(Tool::Pandoc, &[&d]), None, "not executable yet");
+        assert_eq!(find_in(Tool::Ffprobe, &[&d]), None, "not executable yet");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(find_in(Tool::Pandoc, &[&d]), Some(p));
+        assert_eq!(find_in(Tool::Ffprobe, &[&d]), Some(p));
     }
 
     #[test]

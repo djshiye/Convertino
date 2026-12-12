@@ -7,6 +7,12 @@ use crate::format::{Family, Format};
 use crate::tools::{Tool, ToolSet};
 
 /// How a conversion is carried out.
+///
+/// Documents and tables are converted by Rust code alone. LibreOffice is an
+/// optional extra: where it is installed and does a better job (see
+/// [`prefers_office`]) the worker tries it first and falls back to the Rust
+/// path if it is missing or fails. So no document conversion needs an
+/// outside program, and installing LibreOffice only improves fidelity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recipe {
     /// Decode and encode pictures in Rust (HEIC/AVIF are decoded with libheif).
@@ -15,20 +21,28 @@ pub enum Recipe {
     ImageToPdf,
     /// Render PDF pages to pictures with Poppler.
     PdfToImage,
-    /// PDF text and pictures through Poppler's HTML export, then Pandoc.
+    /// PDF text through Poppler's `pdftotext`, written as DOCX in Rust.
     PdfToDocx,
     /// Audio or video through FFmpeg.
     Media,
-    /// Document through Pandoc.
-    Pandoc,
-    /// Document through Pandoc to ODT, then LibreOffice to PDF.
-    PandocThenOffice,
-    /// Document or spreadsheet through LibreOffice.
-    Office,
-    /// Table conversion in Rust.
+    /// Markdown, HTML, text, DOCX or ODT through the Rust document model;
+    /// PDF output is laid out in-process with Typst.
+    Document,
+    /// CSV, Excel and OpenDocument sheets in Rust; PDF output through the
+    /// document model.
     Table,
-    /// Table read in Rust, written as XLSX, then converted by LibreOffice.
-    TableThenOffice,
+}
+
+/// Whether LibreOffice, when installed, beats the Rust path for this pair:
+/// Word and Writer files to PDF (layout fidelity), and spreadsheets to
+/// PDF or between Excel and OpenDocument (formulas and formatting survive).
+/// CSV to ODS stays in Rust; there is nothing for LibreOffice to preserve.
+pub fn prefers_office(from: Format, to: Format) -> bool {
+    use Format::*;
+    matches!(
+        (from, to),
+        (Docx | Odt, Pdf) | (Xlsx | Xls, Ods) | (Ods, Xlsx) | (Csv | Xlsx | Xls | Ods, Pdf)
+    )
 }
 
 /// Picture targets, in menu order (design spec 9.1).
@@ -78,7 +92,7 @@ fn candidates(from: Format) -> Vec<Format> {
         Odt => vec![Docx, Pdf, Markdown],
         Markdown => vec![Pdf, Docx, Html, Odt],
         Html => vec![Pdf, Docx, Markdown, Odt],
-        Txt => vec![Pdf, Docx, Odt],
+        Txt => vec![Pdf, Docx, Odt, Markdown, Html],
         Csv => vec![Xlsx, Ods, Pdf],
         Xlsx | Xls => vec![Csv, Ods, Pdf],
         Ods => vec![Xlsx, Csv, Pdf],
@@ -99,20 +113,15 @@ pub fn recipe(from: Format, to: Format) -> Option<Recipe> {
         (Family::Audio | Family::Video, _, _) => Recipe::Media,
         (_, Pdf, Png | Jpeg) => Recipe::PdfToImage,
         (_, Pdf, Docx) => Recipe::PdfToDocx,
-        (_, Markdown | Html, Pdf) => Recipe::PandocThenOffice,
-        (_, Markdown | Html, _) => Recipe::Pandoc,
-        (_, Docx | Odt, Pdf | Docx | Odt) => Recipe::Office,
-        (_, Docx | Odt, _) => Recipe::Pandoc,
-        (_, Txt, _) => Recipe::Office,
-        (_, Csv, Ods | Pdf) => Recipe::TableThenOffice,
-        (_, Xls | Xlsx | Ods, Ods | Xlsx | Pdf) => Recipe::Office,
+        (_, Markdown | Html | Txt | Docx | Odt, _) => Recipe::Document,
         (Family::Table, _, _) => Recipe::Table,
         _ => return None,
     };
     Some(r)
 }
 
-/// The tools a conversion needs.
+/// The tools a conversion needs. Documents and tables need none: LibreOffice
+/// is only an optional improvement (see [`prefers_office`]).
 pub fn tools_needed(from: Format, to: Format) -> Vec<Tool> {
     let Some(r) = recipe(from, to) else {
         return vec![];
@@ -120,12 +129,9 @@ pub fn tools_needed(from: Format, to: Format) -> Vec<Tool> {
     let mut t = match r {
         Recipe::Image | Recipe::ImageToPdf => vec![],
         Recipe::PdfToImage => vec![Tool::Pdftoppm],
-        Recipe::PdfToDocx => vec![Tool::Pdftohtml, Tool::Pandoc],
+        Recipe::PdfToDocx => vec![Tool::Pdftotext],
         Recipe::Media => vec![Tool::Ffmpeg, Tool::Ffprobe],
-        Recipe::Pandoc => vec![Tool::Pandoc],
-        Recipe::PandocThenOffice => vec![Tool::Pandoc, Tool::LibreOffice],
-        Recipe::Office | Recipe::TableThenOffice => vec![Tool::LibreOffice],
-        Recipe::Table => vec![],
+        Recipe::Document | Recipe::Table => vec![],
     };
     if matches!(from, Format::Heic | Format::Avif) && r != Recipe::Media {
         t.push(Tool::HeifConvert);
@@ -271,9 +277,15 @@ mod tests {
     #[test]
     fn missing_tools_are_reported() {
         let none = ToolSet::with(&[]);
-        let t = targets(Format::Docx, &none);
-        let pdf = t.iter().find(|t| t.format == Format::Pdf).unwrap();
-        assert_eq!(pdf.missing, Some(Tool::LibreOffice));
+        for from in [Format::Docx, Format::Markdown, Format::Csv, Format::Xlsx] {
+            assert!(
+                targets(from, &none).iter().all(|t| t.missing.is_none()),
+                "{from:?} converts without LibreOffice"
+            );
+        }
+        let t = targets(Format::Pdf, &none);
+        let docx = t.iter().find(|t| t.format == Format::Docx).unwrap();
+        assert_eq!(docx.missing, Some(Tool::Pdftotext));
         let png = targets(Format::Jpeg, &none);
         assert!(
             png.iter().all(|t| t.missing.is_none()),

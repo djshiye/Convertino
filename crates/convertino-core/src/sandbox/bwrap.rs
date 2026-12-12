@@ -22,7 +22,7 @@ pub const OUT_DIR: &str = "/out";
 
 /// Entries of `/etc` some converters need. Everything else stays hidden,
 /// including `/etc/passwd` and `/etc/group`: no backend needs them
-/// (LibreOffice, FFmpeg, Pandoc, Poppler and libheif were checked).
+/// (LibreOffice, FFmpeg, Poppler and libheif were checked).
 const ETC_ENTRIES: &[&str] = &[
     "/etc/fonts",
     "/etc/ld.so.cache",

@@ -52,93 +52,28 @@ pub fn to_images(job: &Job, rep: &mut dyn Reporter) -> WResult {
     }
 }
 
-/// PDF to DOCX: Poppler exports the text in reading order plus the
-/// embedded pictures as HTML, and Pandoc turns that into a Word document.
-/// Layout is not kept (the menu says so). A PDF without a text layer, such
-/// as a scan, is refused instead of giving an empty document.
+/// PDF to DOCX: Poppler's `pdftotext` gives the text in reading order,
+/// which is regrouped into paragraphs and written as a Word document in
+/// Rust. Layout is not kept (the menu says so). A PDF without a text layer,
+/// such as a scan, is refused instead of giving an empty document.
 pub fn to_docx(job: &Job, rep: &mut dyn Reporter) -> WResult {
-    let work = scratch("pdfhtml")?;
-    let status = command(Tool::Pdftohtml)?
-        .args(["-s", "-noframes", "-q", "-nomerge"])
+    let work = scratch("pdftext")?;
+    let txt = work.path().join("text.txt");
+    let status = command(Tool::Pdftotext)?
+        .args(["-enc", "UTF-8", "-eol", "unix"])
         .arg(&job.input)
-        .arg(work.path().join("doc"))
+        .arg(&txt)
         .status()
-        .map_err(|_| WorkerError::Missing(Tool::Pdftohtml))?;
-    let html_path = work.path().join("doc.html");
-    if !status.success() || !html_path.is_file() {
+        .map_err(|_| WorkerError::Missing(Tool::Pdftotext))?;
+    if !status.success() || !txt.is_file() {
         return Err(WorkerError::Damaged);
     }
     rep.progress(0.5);
-    let html = std::fs::read_to_string(&html_path).map_err(|_| WorkerError::Failed)?;
-    let html = strip_outline(&html);
-    if !has_text(&html) {
+    let bytes = std::fs::read(&txt).map_err(|_| WorkerError::Failed)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let doc = super::doc::from_pdf_text(&text, &job.title);
+    if doc.blocks.is_empty() {
         return Err(WorkerError::NoText);
     }
-    std::fs::write(&html_path, html).map_err(|_| WorkerError::Failed)?;
-    super::document::pandoc_local(
-        Format::Html,
-        Format::Docx,
-        &html_path,
-        &job.result_file(),
-        work.path(),
-    )
-}
-
-/// Drops the "Document Outline" list Poppler appends; it repeats the headings.
-fn strip_outline(html: &str) -> String {
-    match html.find("<a name=\"outline\"></a>") {
-        Some(i) => {
-            let end = html[i..].find("</body>").map_or(html.len(), |e| i + e);
-            format!("{}{}", &html[..i], &html[end..])
-        }
-        None => html.to_owned(),
-    }
-}
-
-/// Whether the body has any letters or digits outside tags and styles.
-fn has_text(html: &str) -> bool {
-    // Skip to after the opening <body ...> tag.
-    let body = html
-        .split_once("<body")
-        .and_then(|(_, b)| b.split_once('>'))
-        .map_or(html, |(_, b)| b);
-    let mut in_tag = false;
-    let mut in_style = false;
-    let lower = body.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    for (i, c) in body.char_indices() {
-        if c == '<' {
-            in_tag = true;
-            let rest = bytes.get(i..i + 7).unwrap_or_default();
-            if rest.starts_with(b"<style") {
-                in_style = true;
-            } else if rest.starts_with(b"</style") {
-                in_style = false;
-            }
-        } else if c == '>' {
-            in_tag = false;
-        } else if !in_tag && !in_style && c.is_alphanumeric() {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn outline_is_removed() {
-        let html = "<body><p>Hi</p><a name=\"outline\"></a><h1>Document Outline</h1><ul></ul></body></html>";
-        assert_eq!(strip_outline(html), "<body><p>Hi</p></body></html>");
-    }
-
-    #[test]
-    fn text_detection_ignores_markup() {
-        assert!(has_text("<body><p>Zoë</p></body>"));
-        assert!(!has_text(
-            "<body bgcolor=\"#A0A0A0\"><style>p{margin:0}</style><img src=\"a.png\"/><a name=\"1\"></a></body>"
-        ));
-    }
+    super::document::write_document(&doc, Format::Docx, &job.result_file())
 }

@@ -5,9 +5,11 @@
 //! a [`Reporter`].
 
 pub mod cli;
+mod doc;
 mod document;
 mod image;
 mod media;
+mod ods;
 mod pdf;
 pub mod probe;
 pub mod selftest;
@@ -83,11 +85,8 @@ pub fn run(job: &Job, rep: &mut dyn Reporter) -> WResult {
         Recipe::PdfToImage => pdf::to_images(job, rep),
         Recipe::PdfToDocx => pdf::to_docx(job, rep),
         Recipe::Media => media::convert(job, rep),
-        Recipe::Pandoc => document::pandoc(job),
-        Recipe::PandocThenOffice => document::pandoc_then_office(job),
-        Recipe::Office => document::office(job),
+        Recipe::Document => document::convert(job),
         Recipe::Table => table::convert(job),
-        Recipe::TableThenOffice => table::then_office(job),
     }
 }
 

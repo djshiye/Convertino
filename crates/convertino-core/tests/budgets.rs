@@ -64,7 +64,7 @@ fn convert(eng: &Engine, input: &Path, to: Format, out: &Path) {
         .unwrap_or_else(|e| panic!("{input:?} -> {to:?}: {e:?}"));
 }
 
-/// About ten pages of plain prose, with page breaks for DOCX.
+/// About ten pages of plain prose.
 fn ten_pages(dir: &Path) -> PathBuf {
     let para = "Convertino turns one file into another without leaving the desktop. \
                 Every conversion runs in its own sandbox, and nothing is uploaded. "
@@ -76,7 +76,6 @@ fn ten_pages(dir: &Path) -> PathBuf {
             md.push_str(&para);
             md.push_str("\n\n");
         }
-        md.push_str("```{=openxml}\n<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\n```\n\n");
     }
     let p = dir.join("report.md");
     std::fs::write(&p, md).unwrap();
@@ -152,11 +151,9 @@ fn spec_12_budgets() {
 
     // Documents.
     let md = ten_pages(d);
-    let docx = d.join("report.docx");
-    sh(
-        "pandoc",
-        &[md.to_str().unwrap(), "-o", docx.to_str().unwrap()],
-    );
+    // The DOCX is made by Convertino itself.
+    convert(&eng, &md, Format::Docx, &out);
+    let docx = out.join("report.docx");
     if eng
         .targets(Format::Docx)
         .iter()

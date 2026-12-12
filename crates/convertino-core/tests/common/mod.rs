@@ -25,6 +25,13 @@ pub fn worker() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_convertino-worker"))
 }
 
+/// A committed sample file.
+pub fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
 pub const MARKER: &str = "Hello Convertino";
 
 pub fn sh(program: &str, args: &[&str]) {
@@ -209,24 +216,13 @@ pub fn make_fixtures(dir: &Path) -> Vec<(Format, PathBuf)> {
     out.push((Format::Html, p("page.html")));
     std::fs::write(p("plain.txt"), format!("{MARKER}\nZoë\n")).unwrap();
     out.push((Format::Txt, p("plain.txt")));
-    sh("pandoc", &[&s(&p("notes.md")), "-o", &s(&p("report.docx"))]);
+    // Word, Writer and PDF files made by LibreOffice, kept as small
+    // fixtures so the tests need neither it nor Pandoc to build them.
+    for name in ["report.docx", "report.odt", "report.pdf"] {
+        std::fs::copy(fixture(name), p(name)).unwrap();
+    }
     out.push((Format::Docx, p("report.docx")));
-    sh("pandoc", &[&s(&p("notes.md")), "-o", &s(&p("report.odt"))]);
     out.push((Format::Odt, p("report.odt")));
-    let lo_dir = s(dir);
-    let profile = format!("-env:UserInstallation=file://{}/lo-profile", lo_dir);
-    sh(
-        "soffice",
-        &[
-            "--headless",
-            &profile,
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            &lo_dir,
-            &s(&p("report.odt")),
-        ],
-    );
     out.push((Format::Pdf, p("report.pdf")));
 
     // Tables: unicode, a quoted comma, a leading-zero code, two sheets in the workbook.
@@ -247,31 +243,10 @@ pub fn make_fixtures(dir: &Path) -> Vec<(Format, PathBuf)> {
     ws2.write_number(1, 0, 12.5).unwrap();
     wb.save(p("book.xlsx")).unwrap();
     out.push((Format::Xlsx, p("book.xlsx")));
-    sh(
-        "soffice",
-        &[
-            "--headless",
-            &profile,
-            "--convert-to",
-            "ods",
-            "--outdir",
-            &lo_dir,
-            &s(&p("book.xlsx")),
-        ],
-    );
+    for name in ["book.ods", "book.xls"] {
+        std::fs::copy(fixture(name), p(name)).unwrap();
+    }
     out.push((Format::Ods, p("book.ods")));
-    sh(
-        "soffice",
-        &[
-            "--headless",
-            &profile,
-            "--convert-to",
-            "xls",
-            "--outdir",
-            &lo_dir,
-            &s(&p("book.xlsx")),
-        ],
-    );
     out.push((Format::Xls, p("book.xls")));
     out
 }

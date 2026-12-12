@@ -1,9 +1,11 @@
 //! End-to-end tests: real sample files, every conversion the menu offers,
 //! run through the real sandbox, with each result opened and checked.
 //!
-//! Needs bubblewrap (or Landlock), FFmpeg, Pandoc, LibreOffice, Poppler and
-//! libheif tools (see README "Development"). Sample files are generated,
-//! not committed.
+//! Needs bubblewrap (or Landlock), FFmpeg, Poppler, fonts and, optionally,
+//! LibreOffice and libheif tools (see README "Development"). Document
+//! pairs run the Rust path, or LibreOffice where it is installed. Sample
+//! files are generated, except a few small Word, Writer and sheet fixtures
+//! made by LibreOffice (`tests/fixtures`).
 
 // Test code may panic on purpose: a panic is a failed test.
 #![allow(
@@ -60,8 +62,56 @@ fn stream_types(path: &Path) -> String {
     )
 }
 
-fn office_text(path: &Path) -> String {
-    tool_output("pandoc", &[path.to_str().unwrap(), "-t", "plain"])
+/// One part of a ZIP package as text.
+fn zip_part(path: &Path, name: &str) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("not a zip: {e}"))?;
+    let mut text = String::new();
+    zip.by_name(name)
+        .map_err(|e| format!("no {name}: {e}"))?
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
+/// The text of a DOCX or ODT: its main part with the markup removed.
+fn office_text(to: Format, path: &Path) -> Result<String, String> {
+    let part = if to == Format::Docx {
+        "word/document.xml"
+    } else {
+        "content.xml"
+    };
+    let xml = zip_part(path, part)?;
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in xml.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    if to == Format::Odt {
+        // The package must open as ODF: stored mimetype first.
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        if bytes.get(30..38) != Some(b"mimetype") {
+            return Err("mimetype is not the first entry".into());
+        }
+    }
+    Ok(out)
+}
+
+fn pdf_pages(path: &Path) -> u32 {
+    tool_output("pdfinfo", &[path.to_str().unwrap()])
+        .lines()
+        .find_map(|l| l.strip_prefix("Pages:"))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// Opens one produced file and checks that it is a faithful `to` file.
@@ -117,9 +167,15 @@ fn check_file(from: Format, to: Format, path: &Path) -> Result<(), String> {
             }
         }
         Family::Document => {
+            if to == Format::Pdf {
+                let head = std::fs::read(path).map_err(|e| e.to_string())?;
+                if !head.starts_with(b"%PDF") || pdf_pages(path) < 1 {
+                    return fail("not a PDF with at least one page");
+                }
+            }
             let content = match to {
                 Format::Pdf => tool_output("pdftotext", &[path.to_str().unwrap(), "-"]),
-                Format::Docx | Format::Odt => office_text(path),
+                Format::Docx | Format::Odt => office_text(to, path)?,
                 _ => text(),
             };
             if doc_source && !content.contains(MARKER) && !content.contains("Hello") {
@@ -296,7 +352,7 @@ fn every_offered_conversion_produces_a_valid_file() {
         failures.len(),
         failures.join("\n")
     );
-    let expected = if caps.failed.is_empty() { 120 } else { 100 };
+    let expected = 150;
     assert!(total > expected, "expected the full matrix, got {total}");
     eprintln!("{total} conversions checked under {kind:?}");
 }

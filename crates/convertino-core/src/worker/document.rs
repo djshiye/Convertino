@@ -1,9 +1,11 @@
-//! Documents through Pandoc and headless LibreOffice.
+//! Documents: the Rust document model, and headless LibreOffice where it
+//! is installed and better.
 
 use std::path::{Path, PathBuf};
 
-use super::{Job, WResult, command, ensure_output, move_file, safe_name, scratch};
+use super::{Job, WResult, command, doc, ensure_output, move_file, scratch};
 use crate::format::Format;
+use crate::plan::prefers_office;
 use crate::protocol::WorkerError;
 use crate::tools::Tool;
 
@@ -19,200 +21,30 @@ const LO_SETTINGS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </oor:items>
 "#;
 
-fn pandoc_reader(f: Format) -> WResult<&'static str> {
-    Ok(match f {
-        Format::Markdown => "markdown",
-        Format::Html => "html",
-        Format::Docx => "docx",
-        Format::Odt => "odt",
-        _ => return Err(WorkerError::Unsupported),
-    })
-}
-
-fn pandoc_writer(f: Format) -> WResult<&'static str> {
-    Ok(match f {
-        Format::Docx => "docx",
-        Format::Odt => "odt",
-        Format::Html => "html5",
-        Format::Markdown => "gfm",
-        Format::Txt => "plain",
-        _ => return Err(WorkerError::Unsupported),
-    })
-}
-
-/// Runs Pandoc from `from` to `to`. Tries its own `--sandbox` mode first (no
-/// file or network access beyond the input) and falls back without it for
-/// builds that keep their templates outside the program, such as Debian's.
-/// The sandbox confines Pandoc either way.
-fn run_pandoc(
-    from: Format,
-    to: Format,
-    input: &Path,
-    out: &Path,
-    cwd: &Path,
-    title: &str,
-    extra: &[&str],
-) -> WResult {
-    run_pandoc_modes(from, to, input, out, cwd, title, extra, &[true, false])
-}
-
-/// Pandoc reading local files next to the input (pictures exported by
-/// Poppler). Only the sandbox confines it, since `--sandbox` would hide them.
-pub(crate) fn pandoc_local(
-    from: Format,
-    to: Format,
-    input: &Path,
-    out: &Path,
-    cwd: &Path,
-) -> WResult {
-    run_pandoc_modes(from, to, input, out, cwd, "", &[], &[false])
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_pandoc_modes(
-    from: Format,
-    to: Format,
-    input: &Path,
-    out: &Path,
-    cwd: &Path,
-    title: &str,
-    extra: &[&str],
-    modes: &[bool],
-) -> WResult {
-    let mut args: Vec<String> = vec![
-        "-f".into(),
-        pandoc_reader(from)?.into(),
-        "-t".into(),
-        pandoc_writer(to)?.into(),
-        "--wrap=none".into(),
-    ];
-    if to == Format::Html {
-        args.push("--standalone".into());
-        args.push(format!("--metadata=pagetitle:{title}"));
-    }
-    args.extend(extra.iter().map(|s| (*s).to_owned()));
-    args.push("-o".into());
-    args.push(out.to_string_lossy().into_owned());
-    args.push("--".into());
-    args.push(input.to_string_lossy().into_owned());
-    for &sandboxed in modes {
-        let mut cmd = command(Tool::Pandoc)?;
-        cmd.current_dir(cwd);
-        if sandboxed {
-            cmd.arg("--sandbox");
-        }
-        let status = cmd
-            .args(&args)
-            .status()
-            .map_err(|_| WorkerError::Missing(Tool::Pandoc))?;
-        if status.success() && ensure_output(out).is_ok() {
-            return Ok(());
-        }
-        let _ = std::fs::remove_file(out);
-    }
-    Err(if matches!(from, Format::Docx | Format::Odt) {
-        WorkerError::Damaged
-    } else {
-        WorkerError::Failed
-    })
-}
-
-/// Document conversions done by Pandoc alone.
-pub fn pandoc(job: &Job) -> WResult {
-    let work = scratch("pandoc")?;
-    if job.to == Format::Markdown && matches!(job.from, Format::Docx | Format::Odt) {
-        // Pictures inside the document are saved next to the Markdown file.
-        let name = format!("{}.md", safe_name(&job.title));
-        let md = work.path().join(&name);
-        run_pandoc(
-            job.from,
-            job.to,
-            &job.input,
-            &md,
-            work.path(),
-            &job.title,
-            &["--extract-media=media"],
-        )?;
-        let media = work.path().join("media");
-        let has_media = std::fs::read_dir(&media).is_ok_and(|mut d| d.next().is_some());
-        if has_media {
-            let dir = job.result_dir();
-            std::fs::create_dir(&dir).map_err(|_| WorkerError::Failed)?;
-            move_file(&md, &dir.join(&name))?;
-            copy_tree(&media, &dir.join("media"))?;
-            return Ok(());
-        }
-        return move_file(&md, &job.result_file());
-    }
-    let extra: &[&str] = if job.to == Format::Html && matches!(job.from, Format::Docx | Format::Odt)
+/// Document conversions. LibreOffice is used where it is installed and
+/// does better (see [`crate::plan::prefers_office`]); in every other case,
+/// and whenever it fails, the Rust document model does the work.
+pub fn convert(job: &Job) -> WResult {
+    if prefers_office(job.from, job.to)
+        && let Ok(produced) = office_convert(&job.input, job.from, job.to)
     {
-        &["--embed-resources"]
-    } else {
-        &[]
-    };
-    let out = job.result_file();
-    run_pandoc(
-        job.from,
-        job.to,
-        &job.input,
-        &out,
-        work.path(),
-        &job.title,
-        extra,
-    )
-}
-
-fn copy_tree(from: &Path, to: &Path) -> WResult {
-    std::fs::create_dir_all(to).map_err(|_| WorkerError::Failed)?;
-    for entry in std::fs::read_dir(from).map_err(|_| WorkerError::Failed)? {
-        let entry = entry.map_err(|_| WorkerError::Failed)?;
-        let ft = entry.file_type().map_err(|_| WorkerError::Failed)?;
-        let dest = to.join(entry.file_name());
-        if ft.is_dir() {
-            copy_tree(&entry.path(), &dest)?;
-        } else if ft.is_file() {
-            std::fs::copy(entry.path(), &dest).map_err(|_| WorkerError::Failed)?;
-        }
+        return move_file(&produced, &job.result_file());
     }
-    Ok(())
+    convert_rust(job)
 }
 
-/// Markdown or HTML to PDF: Pandoc makes an ODT, LibreOffice lays it out.
-pub fn pandoc_then_office(job: &Job) -> WResult {
-    let work = scratch("pandoc")?;
-    let odt = work.path().join("document.odt");
-    run_pandoc(
-        job.from,
-        Format::Odt,
-        &job.input,
-        &odt,
-        work.path(),
-        &job.title,
-        &[],
-    )?;
-    let pdf = office_convert(&odt, Format::Odt, Format::Pdf)?;
-    move_file(&pdf, &job.result_file())
+/// The Rust path alone, which also runs when LibreOffice is missing.
+pub(crate) fn convert_rust(job: &Job) -> WResult {
+    let data = std::fs::read(&job.input).map_err(|_| WorkerError::Failed)?;
+    let doc = doc::read(job.from, &data, &job.title)?;
+    write_document(&doc, job.to, &job.result_file())
 }
 
-/// Conversions done by LibreOffice alone.
-pub fn office(job: &Job) -> WResult {
-    let input = if job.from == Format::Txt {
-        utf8_text_copy(&job.input)?
-    } else {
-        job.input.clone()
-    };
-    let produced = office_convert(&input, job.from, job.to)?;
-    move_file(&produced, &job.result_file())
-}
-
-/// LibreOffice's text import expects UTF-8; older files are often Windows-1252.
-fn utf8_text_copy(input: &Path) -> WResult<PathBuf> {
-    let bytes = std::fs::read(input).map_err(|_| WorkerError::Failed)?;
-    let text = super::table::decode_text(&bytes);
-    let dir = scratch("text")?.keep();
-    let path = dir.join("text.txt");
-    std::fs::write(&path, text.as_bytes()).map_err(|_| WorkerError::Failed)?;
-    Ok(path)
+/// Writes `doc` as format `to` into `out`.
+pub(crate) fn write_document(doc: &doc::Document, to: Format, out: &Path) -> WResult {
+    let bytes = doc::write(to, doc)?;
+    std::fs::write(out, bytes).map_err(|_| WorkerError::Failed)?;
+    ensure_output(out)
 }
 
 fn office_filter(to: Format) -> WResult<&'static str> {

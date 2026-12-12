@@ -47,7 +47,7 @@ pkgs() {
     ubuntu:build | debian:build)
         echo build-essential pkg-config libgtk-4-dev libadwaita-1-dev ;;
     ubuntu:runtime | debian:runtime)
-        echo bubblewrap ffmpeg pandoc poppler-utils \
+        echo bubblewrap ffmpeg poppler-utils \
             "$lo_writer" "$lo_calc" \
             libheif-examples libheif-plugin-libde265 libheif-plugin-dav1d ;;
     ubuntu:test | debian:test)
@@ -58,7 +58,7 @@ pkgs() {
     fedora:build)
         echo gcc pkgconf-pkg-config gtk4-devel libadwaita-devel ;;
     fedora:runtime)
-        echo bubblewrap ffmpeg-free pandoc poppler-utils \
+        echo bubblewrap ffmpeg-free poppler-utils \
             libreoffice-writer libreoffice-calc libreoffice-headless \
             libheif-tools ;;
     fedora:test)

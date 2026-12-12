@@ -683,15 +683,15 @@ GPL-3.0-or-later, which is compatible with all of these.
 | Images | all of 9.1 except → PDF | libvips ≥ 8.16, with libheif ≥ 1.19 (HEIC and AVIF, via libde265 decode, dav1d decode and aom encode), libwebp, libjpeg-turbo, libspng, libtiff, cgif (GIF save) and librsvg (SVG, from the GNOME runtime) | LGPL-2.1+ (vips), LGPL-3.0 (libheif, libde265), BSD (aom, dav1d, libwebp), others permissive | Built from source in the manifest |
 | Images → PDF | 9.1 #8 | cairo PDF surface (GNOME runtime), JPEG data embedded as-is, no re-encode | LGPL-2.1 / MPL-1.1 | Runtime |
 | Audio, video | all of 9.2 and 9.3 | FFmpeg ≥ 7.1, built with `--disable-everything` and an explicit allow-list of the demuxers, decoders, encoders and muxers these pairs need; x264 (H.264), libvpx (VP9), libopus, LAME (MP3); AAC and FLAC native | GPL-2.0+ (because of x264) | Built from source in the manifest. The allow-list also shrinks the attack surface. |
-| Markdown ↔ DOCX/ODT/HTML, DOCX/ODT → Markdown | 9.4 | pandoc ≥ 3.6 (official static Linux binary) | GPL-2.0+ | Release tarball, sha256-checked |
-| Markdown → PDF | 9.4 | pandoc with typst ≥ 0.13 as the PDF engine (no LaTeX) | Apache-2.0 (typst) | Release tarball, sha256-checked |
-| DOCX ↔ PDF, ODT ↔ DOCX, ODT → PDF, sheets → PDF | 9.4, 9.5 | LibreOffice ≥ 25.2, headless, in its own Flatpak extension (`io.github.djshiye.Convertino.Office`, `autodownload: true`) | MPL-2.0 | Official release packages, sha256-checked and unpacked in the extension. This saves a multi-hour source build in CI. |
+| Markdown, HTML, text, DOCX, ODT between each other | 9.4 | Rust document model in the worker: `pulldown-cmark`, `scraper`, `quick-xml` and `zip` read, own writers write | MIT / Apache-2.0 | Cargo, locked and audited (`cargo deny`) |
+| Markdown, HTML, text, DOCX, ODT, sheets → PDF | 9.4, 9.5 | `typst` compiled into the worker, laid out in-process from generated markup with the system fonts. LibreOffice, when present, is used instead for DOCX/ODT/sheets → PDF | Apache-2.0 (typst) | Cargo |
+| Better-looking DOCX/ODT → PDF, sheets → PDF, Excel ↔ OpenDocument sheets (optional) | 9.4, 9.5 | LibreOffice ≥ 25.2, headless, in its own Flatpak extension (`io.github.djshiye.Convertino.Office`, `autodownload: true`) | MPL-2.0 | Official release packages, sha256-checked and unpacked in the extension. This saves a multi-hour source build in CI. |
 | PDF → PNG/JPEG | 9.4 | poppler ≥ 25.01 `pdftocairo`, 150 dpi | GPL-2.0/3.0 | Built from source |
-| PDF → DOCX | 9.4 | poppler `pdftohtml -s`, then pandoc → DOCX | as above | as above |
+| PDF → DOCX | 9.4 | poppler `pdftotext`, paragraphs written as DOCX by the Rust writer | as above | as above |
 | CSV ↔ XLSX/ODS, XLSX/XLS/ODS → CSV | 9.5 | Rust crates in the worker: `csv`, `calamine` (read xlsx/xls/ods), `rust_xlsxwriter`, `spreadsheet-ods` | MIT / Apache-2.0 | Cargo, locked and audited (`cargo deny`) |
 
 Estimated download sizes, to be measured by Build: the app is about 80 MB
-(FFmpeg ~12, libvips and codecs ~15, pandoc ~30, typst ~12, poppler ~5,
+(FFmpeg ~12, libvips and codecs ~15, typst ~5, poppler ~5,
 app ~6), and the Office extension is about 180 MB. The GNOME runtime is
 shared and not counted. If Office Support is removed, documents that need
 it show "Document support isn't installed" (section 8) and their wedges stay
@@ -770,7 +770,7 @@ first-run dialog (10.2) instead.
 | Arguments | Every process uses `std::process::Command` with separate arguments, never a shell. Input and output are passed as paths inside the job dir that the worker names itself (`in/source.<ext>`, `out/result.<ext>`), so a hostile file name never reaches a command line. |
 | Limits | Enforced by the worker, inside the sandbox, on the backend's whole process group. Wall clock 10 min. Memory 2 GB, measured as resident memory (`/proc/<pid>/smaps_rollup`, summed over the tree, every 200 ms), and the group is killed with SIGKILL when it goes over. `RLIMIT_AS` is **not** used, because FFmpeg and LibreOffice reserve large virtual address space they never touch. `RLIMIT_FSIZE` 8 GB, `RLIMIT_NOFILE` 256, `RLIMIT_CORE` 0, and `PR_SET_PDEATHSIG` so nothing outlives the worker. Inputs: 250 MP images, 2 GB files, 1 GB uncompressed for DOCX/XLSX/ODS zip parts (zip-bomb guard, checked before the backend starts), 100 files per drop. Hitting a limit is a normal error (section 8). |
 | Writing output | See 11.1. Nothing is ever written outside the job dir except by that procedure. |
-| Documents | LibreOffice runs headless with a fresh profile per job, macros disabled (`MacroSecurityLevel` 3, no trusted locations), and no fetching of linked or remote content. pandoc runs with `--sandbox`, so it can't read other files even inside the job dir. |
+| Documents | LibreOffice runs headless with a fresh profile per job, macros disabled (`MacroSecurityLevel` 3, no trusted locations), and no fetching of linked or remote content. Typst runs in-process with a world that serves only the generated source and the fonts: every other file access is refused, there are no packages and no network, and user text is only ever written into the markup as escaped string literals. |
 | Privacy | GPS EXIF removed by default. The clipboard is only read on Ctrl+V, and only for files. |
 | Logs | No file paths or contents by default; only the file type, a size bucket, the duration and the error kind. A verbose log needs an environment variable and still shows only file names, never folders. |
 | Supply chain | Every manifest source is pinned with a sha256. Cargo dependencies are locked, and `cargo deny` (advisories, licences, sources) runs in CI. No downloads at runtime. |

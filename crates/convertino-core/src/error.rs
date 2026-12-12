@@ -48,6 +48,8 @@ pub enum ConvertError {
     NoAudio,
     /// Text was asked for, but the PDF has no text layer.
     NoText,
+    /// No fonts are installed, so documents can't be laid out as PDF.
+    NoFonts,
     /// The converter ran but produced nothing usable.
     Failed,
     /// Reading or writing failed for a reason outside Convertino's control.
@@ -79,6 +81,7 @@ impl ConvertError {
             ConvertError::TimedOut => "Conversion took too long".into(),
             ConvertError::NoAudio => "This video has no sound".into(),
             ConvertError::NoText => "This PDF has no text".into(),
+            ConvertError::NoFonts => "No fonts found".into(),
             ConvertError::Failed => "Couldn't convert".into(),
             ConvertError::Io(K::NotFound) => "The file was moved or deleted".into(),
             ConvertError::Io(K::StorageFull | K::QuotaExceeded) => "Not enough space".into(),
@@ -135,6 +138,7 @@ impl ConvertError {
                 "It looks like a scan. Use a text-recognition app first, or convert it to PNG."
                     .into()
             }
+            ConvertError::NoFonts => "Install a font package from Software, then try again.".into(),
             ConvertError::Failed => {
                 format!("{name} uses something Convertino can't handle yet. Try another format.")
             }
@@ -190,6 +194,7 @@ mod tests {
             ConvertError::TimedOut,
             ConvertError::NoAudio,
             ConvertError::NoText,
+            ConvertError::NoFonts,
             ConvertError::Failed,
             ConvertError::Io(std::io::ErrorKind::NotFound),
             ConvertError::Io(std::io::ErrorKind::StorageFull),

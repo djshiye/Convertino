@@ -203,9 +203,9 @@ mod tests {
         for bad in [
             &[][..],
             &["convert"][..],
-            &["--fsize=x", "probe", "pandoc"][..],
-            &["--bogus", "probe", "pandoc"][..],
-            &["--allow-read=/x", "probe", "pandoc"][..],
+            &["--fsize=x", "probe", "document"][..],
+            &["--bogus", "probe", "document"][..],
+            &["--allow-read=/x", "probe", "document"][..],
             &["probe", "nope"][..],
             &["thumbnail", "png"][..],
             &["selftest"][..],

@@ -27,7 +27,7 @@ const LANDLOCK_ABI: ABI = ABI::V6;
 /// `/etc` is cherry-picked: fonts, the dynamic linker cache, time zone and
 /// LibreOffice's configuration.
 ///
-/// `/etc/passwd` and `/etc/group` are not exposed: FFmpeg, Pandoc, Poppler
+/// `/etc/passwd` and `/etc/group` are not exposed: FFmpeg, Poppler
 /// and libheif work without them.
 ///
 /// LibreOffice does not work under this backend. It insists on creating

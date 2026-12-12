@@ -130,9 +130,6 @@ fn tables_convert() {
 
 #[test]
 fn documents_convert() {
-    if !has(&[Tool::Pandoc]) {
-        return;
-    }
     let d = tempfile::tempdir().unwrap();
     let md = write(d.path(), "in.md", b"# Hi\n\nZo\xc3\xab *there*.\n");
     for to in [Format::Docx, Format::Html, Format::Odt] {
@@ -141,24 +138,32 @@ fn documents_convert() {
     }
     let docx = convert(d.path(), Format::Markdown, Format::Docx, &md).unwrap();
     let back = convert(d.path(), Format::Docx, Format::Markdown, &docx).unwrap();
-    assert!(std::fs::read_to_string(back).unwrap().contains("Hi"));
+    assert!(std::fs::read_to_string(back).unwrap().contains("# Hi"));
+    let odt = convert(d.path(), Format::Docx, Format::Odt, &docx).unwrap();
+    let back = convert(d.path(), Format::Odt, Format::Markdown, &odt).unwrap();
+    assert!(
+        std::fs::read_to_string(back)
+            .unwrap()
+            .contains("Zo\u{eb} *there*")
+    );
     let broken = write(d.path(), "bad.docx", b"PK\x03\x04 broken");
     assert!(convert(d.path(), Format::Docx, Format::Markdown, &broken).is_err());
-    if has(&[Tool::LibreOffice]) {
-        let txt = write(d.path(), "in.txt", b"Hello\n");
-        let pdf = convert(d.path(), Format::Txt, Format::Pdf, &txt).unwrap();
-        assert_eq!(crate::detect(&pdf).unwrap(), Format::Pdf);
-        let csv = write(d.path(), "t.csv", b"a,b\n1,2\n");
-        let ods = convert(d.path(), Format::Csv, Format::Ods, &csv).unwrap();
-        assert_eq!(crate::detect(&ods).unwrap(), Format::Ods);
-        let pdf = convert(d.path(), Format::Markdown, Format::Pdf, &md).unwrap();
-        assert!(pdf.is_file());
+    // PDF output needs fonts; without any it says so.
+    let txt = write(d.path(), "in.txt", b"Hello\n");
+    match convert(d.path(), Format::Txt, Format::Pdf, &txt) {
+        Ok(pdf) => assert_eq!(crate::detect(&pdf).unwrap(), Format::Pdf),
+        Err(e) => assert_eq!(e, WorkerError::NoFonts),
     }
+    let csv = write(d.path(), "t.csv", b"a,b\n1,2\n");
+    let ods = convert(d.path(), Format::Csv, Format::Ods, &csv).unwrap();
+    assert_eq!(crate::detect(&ods).unwrap(), Format::Ods);
+    let back = convert(d.path(), Format::Ods, Format::Csv, &ods).unwrap();
+    assert_eq!(std::fs::read_to_string(back).unwrap().trim(), "a,b\n1,2");
 }
 
 #[test]
 fn pdfs_convert() {
-    if !has(&[Tool::Pdftoppm, Tool::Pdftohtml, Tool::Pandoc]) {
+    if !has(&[Tool::Pdftoppm, Tool::Pdftotext]) {
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -261,4 +266,121 @@ fn helpers() {
         run(&job, &mut Quiet(Vec::new())),
         Err(WorkerError::Unsupported)
     );
+}
+
+/// Real Word and Writer files made by LibreOffice, and sheets in ODS and XLS.
+const REPORT_DOCX: &[u8] = include_bytes!("../../tests/fixtures/report.docx");
+const REPORT_ODT: &[u8] = include_bytes!("../../tests/fixtures/report.odt");
+const BOOK_ODS: &[u8] = include_bytes!("../../tests/fixtures/book.ods");
+const BOOK_XLS: &[u8] = include_bytes!("../../tests/fixtures/book.xls");
+
+fn zip_text(path: &Path, part: &str) -> String {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut s = String::new();
+    z.by_name(part).unwrap().read_to_string(&mut s).unwrap();
+    s
+}
+
+/// The Rust path, with LibreOffice taken out of the picture, offers and
+/// produces every document and table pair.
+#[test]
+fn rust_path_converts_every_document_and_table_pair() {
+    let d = tempfile::tempdir().unwrap();
+    let marker = "Hello Convertino";
+    let inputs: Vec<(Format, PathBuf)> = vec![
+        (Format::Docx, write(d.path(), "r.docx", REPORT_DOCX)),
+        (Format::Odt, write(d.path(), "r.odt", REPORT_ODT)),
+        (
+            Format::Markdown,
+            write(d.path(), "r.md", format!("# {marker}\n\nZoë **bold** [l](https://x.org)\n\n- a\n- b\n\n| a | b |\n|---|---|\n| Zoë | 2 |\n").as_bytes()),
+        ),
+        (
+            Format::Html,
+            write(d.path(), "r.html", format!("<h1>{marker}</h1><p>Zoë</p><ul><li>a</ul>").as_bytes()),
+        ),
+        (Format::Txt, write(d.path(), "r.txt", format!("{marker}\nZoë\n").as_bytes())),
+        (Format::Csv, write(d.path(), "r.csv", "name,amount\nZoë,12.5\nBob,3\n".as_bytes())),
+        (Format::Ods, write(d.path(), "b.ods", BOOK_ODS)),
+        (Format::Xls, write(d.path(), "b.xls", BOOK_XLS)),
+    ];
+    let mut checked = 0;
+    for (from, input) in inputs {
+        let all = crate::tools::ToolSet::with(&[]);
+        for t in crate::plan::targets(from, &all) {
+            assert_eq!(t.missing, None, "{from:?} -> {:?} needs nothing", t.format);
+            let to = t.format;
+            let out = tempfile::tempdir_in(d.path()).unwrap().keep();
+            let job = Job {
+                from,
+                to,
+                input: input.clone(),
+                out_dir: out,
+                title: "Sample".into(),
+            };
+            let r = match crate::plan::recipe(from, to).unwrap() {
+                Recipe::Document => document::convert_rust(&job),
+                Recipe::Table => table::convert_rust(&job),
+                _ => continue,
+            };
+            let file = job.result_file();
+            if to == Format::Pdf && r == Err(WorkerError::NoFonts) {
+                continue;
+            }
+            let pair = format!("{from:?} -> {to:?}");
+            r.unwrap_or_else(|e| panic!("{pair}: {e:?}"));
+            if file.is_file() {
+                assert_eq!(crate::detect(&file).unwrap(), to, "{pair}");
+            }
+            let wants_marker = !matches!(from, Format::Csv | Format::Ods | Format::Xls);
+            match to {
+                Format::Docx => {
+                    let x = zip_text(&file, "word/document.xml");
+                    assert!(!wants_marker || x.contains(marker), "{pair}");
+                }
+                Format::Odt => {
+                    let x = zip_text(&file, "content.xml");
+                    assert!(!wants_marker || x.contains(marker), "{pair}");
+                    let first = std::fs::read(&file).unwrap();
+                    assert!(
+                        first.get(30..38) == Some(b"mimetype"),
+                        "{pair}: mimetype first"
+                    );
+                }
+                Format::Pdf => {
+                    let b = std::fs::read(&file).unwrap();
+                    assert!(b.starts_with(b"%PDF") && b.len() > 1000, "{pair}");
+                    if has(&[Tool::Pdftotext]) {
+                        let txt = d.path().join("t.txt");
+                        assert!(
+                            std::process::Command::new("pdftotext")
+                                .arg(&file)
+                                .arg(&txt)
+                                .status()
+                                .unwrap()
+                                .success()
+                        );
+                        let text = std::fs::read_to_string(txt).unwrap();
+                        assert!(text.contains("Zo"), "{pair}: {text}");
+                        assert!(!wants_marker || text.contains(marker), "{pair}: {text}");
+                    }
+                }
+                Format::Markdown | Format::Html => {
+                    let s = std::fs::read_to_string(&file).unwrap();
+                    assert!(s.contains(marker), "{pair}: {s}");
+                }
+                Format::Ods | Format::Xlsx => {
+                    use calamine::Reader;
+                    let mut wb = calamine::open_workbook_auto(&file).unwrap();
+                    let name = wb.sheet_names().first().cloned().unwrap();
+                    let range = wb.worksheet_range(&name).unwrap();
+                    let all: String = range.rows().flatten().map(|c| c.to_string()).collect();
+                    assert!(all.contains("Zoë"), "{pair}: {all}");
+                }
+                _ => {}
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 28, "{checked}");
 }
