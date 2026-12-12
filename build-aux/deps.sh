@@ -11,8 +11,6 @@
 #   sudo apt install $(build-aux/deps.sh ubuntu)
 #   sudo dnf install $(build-aux/deps.sh fedora)
 #
-# Set DEPS_HEADLESS=1 for the smaller no-GUI LibreOffice (Ubuntu; CI uses it).
-#
 # Groups:
 #   build      compiler and GTK libraries to build the app
 #   runtime    tools the app starts to do the conversions
@@ -34,21 +32,12 @@ distro=$1
 shift
 [ $# -gt 0 ] || set -- build runtime test
 
-# DEPS_HEADLESS=1 picks the smaller "nogui" LibreOffice packages (for CI and
-# servers). They conflict with the desktop ones, so desktops leave it unset.
-if [ "${DEPS_HEADLESS:-}" = 1 ]; then
-    lo_writer=libreoffice-writer-nogui lo_calc=libreoffice-calc-nogui
-else
-    lo_writer=libreoffice-writer lo_calc=libreoffice-calc
-fi
-
 pkgs() {
     case "$distro:$1" in
     ubuntu:build | debian:build)
         echo build-essential pkg-config libgtk-4-dev libadwaita-1-dev ;;
     ubuntu:runtime | debian:runtime)
-        echo bubblewrap ffmpeg poppler-utils \
-            "$lo_writer" "$lo_calc" \
+        echo bubblewrap ffmpeg \
             libheif-examples libheif-plugin-libde265 libheif-plugin-dav1d ;;
     ubuntu:test | debian:test)
         echo libheif-plugin-x265 libheif-plugin-aomenc \
@@ -58,9 +47,7 @@ pkgs() {
     fedora:build)
         echo gcc pkgconf-pkg-config gtk4-devel libadwaita-devel ;;
     fedora:runtime)
-        echo bubblewrap ffmpeg-free poppler-utils \
-            libreoffice-writer libreoffice-calc libreoffice-headless \
-            libheif-tools ;;
+        echo bubblewrap ffmpeg-free libheif-tools ;;
     fedora:test)
         echo desktop-file-utils appstream ;;
     fedora:rpmfusion)

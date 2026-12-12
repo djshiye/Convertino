@@ -40,36 +40,6 @@ pub fn read(from: Format, data: &[u8], title: &str) -> Result<Document, WorkerEr
     })
 }
 
-/// Text from `pdftotext` as paragraphs: blank lines and page breaks end a
-/// paragraph, other line ends become spaces, and words split by a hyphen at
-/// a line end are joined.
-pub fn from_pdf_text(text: &str, title: &str) -> Document {
-    let mut blocks = Vec::new();
-    for chunk in text.split(['\u{c}']).flat_map(|p| p.split("\n\n")) {
-        let mut para = String::new();
-        for line in chunk.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if para.ends_with('-') && line.chars().next().is_some_and(char::is_lowercase) {
-                para.pop();
-            } else if !para.is_empty() {
-                para.push(' ');
-            }
-            para.push_str(line);
-        }
-        let para: String = para.chars().filter(|c| !c.is_control()).collect();
-        if !para.trim().is_empty() {
-            blocks.push(Block::Paragraph(vec![Inline::Text(para)]));
-        }
-    }
-    Document {
-        title: title.to_owned(),
-        blocks,
-    }
-}
-
 /// A table of cell texts as a document with one table in it.
 pub fn table_document(title: &str, rows: Vec<Vec<String>>) -> Document {
     let mut rows: Vec<Vec<Vec<Inline>>> = rows

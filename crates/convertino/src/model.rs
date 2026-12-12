@@ -292,11 +292,12 @@ mod tests {
         );
         assert!(shared_targets(&[loaded(Format::Png), loaded(Format::Mp3)], t).is_empty());
         let none = ToolSet::with(&[]);
-        // Documents need no tool; a PDF needs Poppler for every target.
-        let pdf = shared_targets(&[loaded(Format::Pdf)], |f| {
+        // Documents and PDF need no tool; a HEIC photo needs libheif for
+        // every target.
+        let heic = shared_targets(&[loaded(Format::Heic)], |f| {
             convertino_core::plan::targets(f, &none)
         });
-        assert!(pdf.is_empty(), "never shown greyed out");
+        assert!(heic.is_empty(), "never shown greyed out");
     }
 
     #[test]

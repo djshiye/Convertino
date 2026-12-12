@@ -12,6 +12,7 @@ mod media;
 mod ods;
 mod pdf;
 mod pdf_out;
+mod pdf_text;
 pub mod probe;
 pub mod selftest;
 mod table;
@@ -143,16 +144,6 @@ pub(crate) fn ensure_output(path: &Path) -> WResult {
         Ok(m) if m.is_file() && m.len() > 0 => Ok(()),
         _ => Err(WorkerError::Failed),
     }
-}
-
-/// Moves `src` to `dest` (both inside the sandbox; may cross `/tmp` and `/out`).
-pub(crate) fn move_file(src: &Path, dest: &Path) -> WResult {
-    ensure_output(src)?;
-    if std::fs::rename(src, dest).is_err() {
-        std::fs::copy(src, dest).map_err(|_| WorkerError::Failed)?;
-        let _ = std::fs::remove_file(src);
-    }
-    Ok(())
 }
 
 /// A fresh scratch folder under `/tmp` (or the system temp folder in tests).

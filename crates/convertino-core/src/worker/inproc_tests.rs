@@ -163,15 +163,14 @@ fn documents_convert() {
 
 #[test]
 fn pdfs_convert() {
-    if !has(&[Tool::Pdftoppm, Tool::Pdftotext]) {
-        return;
-    }
     let d = tempfile::tempdir().unwrap();
     let pdf = write(d.path(), "in.pdf", &probe::pdf());
     for to in [Format::Png, Format::Jpeg, Format::Docx] {
         let out = convert(d.path(), Format::Pdf, to, &pdf).unwrap();
         assert_eq!(crate::detect(&out).unwrap(), to, "{to:?}");
     }
+    let docx = convert(d.path(), Format::Pdf, Format::Docx, &pdf).unwrap();
+    assert!(zip_text(&docx, "word/document.xml").contains("Hi"));
     let bad = write(d.path(), "bad.pdf", b"%PDF-1.4 nothing");
     assert_eq!(
         convert(d.path(), Format::Pdf, Format::Png, &bad),
@@ -230,30 +229,26 @@ fn thumbnails_of_media_and_pdf() {
         let junk = write(d.path(), "junk.mp4", b"\0\0\0\x18ftypisom junk");
         assert!(thumbnail::thumbnail(Format::Mp4, &junk).is_err());
     }
-    if has(&[Tool::Pdftoppm]) {
-        let pdf = write(d.path(), "in.pdf", &probe::pdf());
-        let t = thumbnail::thumbnail(Format::Pdf, &pdf).unwrap();
-        assert_eq!(
-            &t[..8],
-            &[0, 1, 0, 0, 0, 1, 0, 0],
-            "256 × 256 for a square page"
-        );
-        let bad = write(d.path(), "bad.pdf", b"%PDF-1.4 nothing");
-        assert!(thumbnail::thumbnail(Format::Pdf, &bad).is_err());
-    }
+    let pdf = write(d.path(), "in.pdf", &probe::pdf());
+    let t = thumbnail::thumbnail(Format::Pdf, &pdf).unwrap();
+    assert_eq!(
+        &t[..8],
+        &[0, 1, 0, 0, 0, 1, 0, 0],
+        "256 × 256 for a square page"
+    );
+    let bad = write(d.path(), "bad.pdf", b"%PDF-1.4 nothing");
+    assert!(thumbnail::thumbnail(Format::Pdf, &bad).is_err());
 }
 
 #[test]
 fn helpers() {
     let d = tempfile::tempdir().unwrap();
     let src = write(d.path(), "a", b"data");
-    assert_eq!(move_file(&src, &d.path().join("b")), Ok(()));
-    assert!(!src.exists());
+    assert_eq!(ensure_output(&src), Ok(()));
     assert_eq!(
-        move_file(&src, &d.path().join("c")),
+        ensure_output(&d.path().join("missing")),
         Err(WorkerError::Failed)
     );
-    assert_eq!(ensure_output(&d.path().join("b")), Ok(()));
     assert!(scratch("x").is_ok());
     let job = Job {
         from: Format::Png,
@@ -268,7 +263,7 @@ fn helpers() {
     );
 }
 
-/// Real Word and Writer files made by LibreOffice, and sheets in ODS and XLS.
+/// Real Word and Writer files, and sheets in ODS and XLS.
 const REPORT_DOCX: &[u8] = include_bytes!("../../tests/fixtures/report.docx");
 const REPORT_ODT: &[u8] = include_bytes!("../../tests/fixtures/report.odt");
 const BOOK_ODS: &[u8] = include_bytes!("../../tests/fixtures/book.ods");
@@ -282,7 +277,7 @@ fn zip_text(path: &Path, part: &str) -> String {
     s
 }
 
-/// The Rust path, with LibreOffice taken out of the picture, offers and
+/// The Rust path offers and
 /// produces every document and table pair.
 #[test]
 fn rust_path_converts_every_document_and_table_pair() {
@@ -319,8 +314,8 @@ fn rust_path_converts_every_document_and_table_pair() {
                 title: "Sample".into(),
             };
             let r = match crate::plan::recipe(from, to).unwrap() {
-                Recipe::Document => document::convert_rust(&job),
-                Recipe::Table => table::convert_rust(&job),
+                Recipe::Document => document::convert(&job),
+                Recipe::Table => table::convert(&job),
                 _ => continue,
             };
             let file = job.result_file();
@@ -350,20 +345,12 @@ fn rust_path_converts_every_document_and_table_pair() {
                 Format::Pdf => {
                     let b = std::fs::read(&file).unwrap();
                     assert!(b.starts_with(b"%PDF") && b.len() > 1000, "{pair}");
-                    if has(&[Tool::Pdftotext]) {
-                        let txt = d.path().join("t.txt");
-                        assert!(
-                            std::process::Command::new("pdftotext")
-                                .arg(&file)
-                                .arg(&txt)
-                                .status()
-                                .unwrap()
-                                .success()
-                        );
-                        let text = std::fs::read_to_string(txt).unwrap();
-                        assert!(text.contains("Zo"), "{pair}: {text}");
-                        assert!(!wants_marker || text.contains(marker), "{pair}: {text}");
-                    }
+                    let pdf = super::pdf::open(b).unwrap();
+                    let doc = super::pdf_text::document(&pdf, "T", |_| {}).unwrap();
+                    let text =
+                        String::from_utf8(doc::write(Format::Markdown, &doc).unwrap()).unwrap();
+                    assert!(text.contains("Zo"), "{pair}: {text}");
+                    assert!(!wants_marker || text.contains(marker), "{pair}: {text}");
                 }
                 Format::Markdown | Format::Html => {
                     let s = std::fs::read_to_string(&file).unwrap();

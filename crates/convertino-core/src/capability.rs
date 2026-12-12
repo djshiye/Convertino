@@ -21,12 +21,6 @@ pub enum Capability {
     AvifDecode,
     /// Lay out documents as PDF in Rust (needs fonts installed).
     Document,
-    /// Convert documents with headless LibreOffice, which is optional.
-    Office,
-    /// Render PDF pages with Poppler.
-    PdfRender,
-    /// Extract PDF text with Poppler.
-    PdfText,
     /// Produce this audio or video format with FFmpeg.
     Encode(Format),
 }
@@ -52,9 +46,6 @@ impl Capability {
             Capability::HeicDecode,
             Capability::AvifDecode,
             Capability::Document,
-            Capability::Office,
-            Capability::PdfRender,
-            Capability::PdfText,
         ];
         v.extend(ENCODED.iter().map(|f| Capability::Encode(*f)));
         v
@@ -66,9 +57,6 @@ impl Capability {
             Capability::HeicDecode => "heic-decode".into(),
             Capability::AvifDecode => "avif-decode".into(),
             Capability::Document => "document".into(),
-            Capability::Office => "office".into(),
-            Capability::PdfRender => "pdf-render".into(),
-            Capability::PdfText => "pdf-text".into(),
             Capability::Encode(f) => format!("encode-{}", f.id()),
         }
     }
@@ -84,9 +72,6 @@ impl Capability {
         match self {
             Capability::HeicDecode | Capability::AvifDecode => &[Tool::HeifConvert],
             Capability::Document => &[],
-            Capability::Office => &[Tool::LibreOffice],
-            Capability::PdfRender => &[Tool::Pdftoppm],
-            Capability::PdfText => &[Tool::Pdftotext],
             Capability::Encode(_) => &[Tool::Ffmpeg, Tool::Ffprobe],
         }
     }
@@ -98,10 +83,6 @@ impl Capability {
             Capability::HeicDecode => (Format::Heic, Format::Png),
             Capability::AvifDecode => (Format::Avif, Format::Png),
             Capability::Document => (Format::Markdown, Format::Pdf),
-            // Run directly against LibreOffice, not through the Rust path.
-            Capability::Office => (Format::Txt, Format::Pdf),
-            Capability::PdfRender => (Format::Pdf, Format::Png),
-            Capability::PdfText => (Format::Pdf, Format::Docx),
             // The audio sample is a WAV file; Ogg is named as the source
             // only because WAV can't be converted to itself. FFmpeg reads
             // what the file really is.
@@ -117,9 +98,7 @@ pub fn needed(from: Format, to: Format) -> Vec<Capability> {
         return vec![];
     };
     let mut caps = match r {
-        Recipe::Image | Recipe::ImageToPdf => vec![],
-        Recipe::PdfToImage => vec![Capability::PdfRender],
-        Recipe::PdfToDocx => vec![Capability::PdfText],
+        Recipe::Image | Recipe::ImageToPdf | Recipe::PdfToImage | Recipe::PdfToDocx => vec![],
         Recipe::Media => vec![Capability::Encode(to)],
         // Only PDF output needs fonts; the other writers are plain Rust.
         Recipe::Document | Recipe::Table if to == Format::Pdf => vec![Capability::Document],
@@ -146,15 +125,8 @@ pub struct Capabilities {
 
 impl Capabilities {
     /// Whether every capability converting `from` to `to` needs did not fail.
-    /// Where LibreOffice is preferred and works, laying out PDF in Rust (and
-    /// so the fonts it needs) is not required.
     pub fn allows(&self, from: Format, to: Format) -> bool {
-        let office =
-            crate::plan::prefers_office(from, to) && self.passed.contains(&Capability::Office);
-        needed(from, to)
-            .iter()
-            .filter(|c| !(office && **c == Capability::Document))
-            .all(|c| !self.failed.contains(c))
+        needed(from, to).iter().all(|c| !self.failed.contains(c))
     }
 }
 
@@ -170,10 +142,7 @@ mod tests {
             assert!(recipe(from, to).is_some(), "{c:?} sample has a recipe");
             assert!(
                 needed(from, to).contains(&c)
-                    || matches!(
-                        c,
-                        Capability::HeicDecode | Capability::AvifDecode | Capability::Office
-                    ),
+                    || matches!(c, Capability::HeicDecode | Capability::AvifDecode),
                 "{c:?}"
             );
         }
@@ -190,25 +159,11 @@ mod tests {
         assert_eq!(needed(Mp4, Webm), vec![Capability::Encode(Webm)]);
         assert_eq!(needed(Markdown, Pdf), vec![Capability::Document]);
         assert_eq!(needed(Markdown, Docx), vec![]);
-        assert_eq!(needed(Pdf, Docx), vec![Capability::PdfText]);
-        assert_eq!(needed(Pdf, Png), vec![Capability::PdfRender]);
+        assert_eq!(needed(Pdf, Docx), vec![]);
+        assert_eq!(needed(Pdf, Png), vec![]);
         assert_eq!(needed(Csv, Xlsx), vec![]);
         assert_eq!(needed(Csv, Pdf), vec![Capability::Document]);
         assert_eq!(needed(Png, Mp3), vec![]);
-    }
-
-    #[test]
-    fn office_is_only_an_option() {
-        // Fonts failing is fine when LibreOffice does the layout.
-        let mut caps = Capabilities {
-            failed: vec![Capability::Document],
-            ..Capabilities::default()
-        };
-        assert!(!caps.allows(Format::Docx, Format::Pdf));
-        assert!(caps.allows(Format::Docx, Format::Odt));
-        caps.passed.push(Capability::Office);
-        assert!(caps.allows(Format::Docx, Format::Pdf));
-        assert!(!caps.allows(Format::Markdown, Format::Pdf), "Rust only");
     }
 
     #[test]

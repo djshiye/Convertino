@@ -1,7 +1,7 @@
 //! Reading process trees from `/proc`.
 
 /// Resident memory of a process and all its descendants, in bytes.
-/// Address-space limits are not used because FFmpeg and LibreOffice
+/// Address-space limits are not used because FFmpeg and libheif
 /// reserve far more virtual memory than they touch. Returns 0 when `/proc`
 /// can't be read (such as under Landlock, which hides it).
 pub fn tree_rss(root: u32) -> u64 {

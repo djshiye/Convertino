@@ -76,8 +76,6 @@ pub fn sample(c: Capability) -> Vec<u8> {
         Capability::HeicDecode => HEIC.to_vec(),
         Capability::AvifDecode => AVIF.to_vec(),
         Capability::Document => b"# Hi\n\nHello *there*, **friend**.\n".to_vec(),
-        Capability::Office => b"Hi\n".to_vec(),
-        Capability::PdfRender | Capability::PdfText => pdf(),
         Capability::Encode(f) if f.family() == crate::Family::Audio => wav(),
         Capability::Encode(_) => AVI.to_vec(),
     }
@@ -102,14 +100,6 @@ pub fn probe(c: Capability, scratch: &Path) -> WResult {
         out_dir: out.clone(),
         title: "Sample".into(),
     };
-    if c == Capability::Office {
-        // LibreOffice itself, not the Rust fallback `run` would use.
-        let produced = super::document::office_convert(&job.input, from, to)?;
-        return super::move_file(
-            &produced,
-            &out.join(format!("{RESULT_NAME}.{}", to.extension())),
-        );
-    }
     run(&job, &mut Quiet)?;
     let file = out.join(format!("{RESULT_NAME}.{}", to.extension()));
     super::ensure_output(&file).or_else(|_| {

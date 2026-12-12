@@ -9,11 +9,9 @@
 # (a commit id is a hash of the whole source tree). Nothing is downloaded at
 # run time, and there is no network permission.
 #
-# One source is NOT pinned yet and says so with the word UNPINNED:
-# LibreOffice in the optional Office extension. Its host could not be reached
-# when this was written, so no hash was made up. `build-aux/pin-sources.sh`
-# finds it and prints the hash to paste in. CI refuses to build a manifest
-# while it has an UNPINNED source.
+# A source that is not pinned yet would say so with the word UNPINNED.
+# `build-aux/pin-sources.sh` finds it and prints the hash to paste in. CI
+# refuses to build a manifest while it has an UNPINNED source.
 
 app-id: io.github.djshiye.Convertino
 runtime: org.gnome.Platform
@@ -42,16 +40,6 @@ finish-args:
   - --talk-name=org.freedesktop.Flatpak
   # Deliberately NOT here: --share=network, --filesystem=home, --filesystem=host.
 
-# LibreOffice is a big download, so it is a separate, optional add-on.
-# See io.github.djshiye.Convertino.Office.yaml. Without it, document
-# conversions that need LibreOffice are simply not offered.
-add-extensions:
-  io.github.djshiye.Convertino.Office:
-    directory: office
-    version: stable
-    autodownload: true
-    autodelete: true
-
 cleanup:
   - /include
   - /lib/pkgconfig
@@ -60,10 +48,6 @@ cleanup:
   - /lib/*.la
   - /share/man
   - /share/doc
-
-cleanup-commands:
-  # The mount point for the Office extension.
-  - mkdir -p ${FLATPAK_DEST}/office
 
 modules:
   # ---- Photos: HEIC and AVIF to JPEG/PNG (heif-convert) -------------------
@@ -227,40 +211,6 @@ modules:
         url: https://github.com/FFmpeg/FFmpeg.git
         tag: n9.1
         commit: 74e4393595cf2b5857f0da925c4e0dd74ea306e5
-
-  # ---- Documents ----------------------------------------------------------
-
-  - name: poppler
-    # `pdftoppm` (PDF pages to pictures) and `pdftotext` (PDF to Word, which
-    # Convertino writes itself). Only the command line tools; no Qt, GLib, network or signing.
-    # Cairo, fontconfig, freetype and the picture libraries come from the
-    # GNOME runtime.
-    buildsystem: cmake-ninja
-    builddir: true
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DENABLE_UTILS=ON
-      - -DENABLE_CPP=OFF
-      - -DENABLE_GLIB=OFF
-      - -DENABLE_QT5=OFF
-      - -DENABLE_QT6=OFF
-      - -DENABLE_NSS3=OFF
-      - -DENABLE_GPGME=OFF
-      - -DENABLE_LIBCURL=OFF
-      - -DENABLE_BOOST=OFF
-      - -DENABLE_LIBOPENJPEG=ON
-      - -DBUILD_GTK_TESTS=OFF
-      - -DBUILD_QT5_TESTS=OFF
-      - -DBUILD_QT6_TESTS=OFF
-      - -DBUILD_CPP_TESTS=OFF
-      - -DBUILD_MANUAL_TESTS=OFF
-    sources:
-      - type: archive
-        # Hash checked against Ubuntu's signed archive (devel InRelease ->
-        # Sources.xz -> poppler_26.11.0.orig.tar.xz, the unmodified upstream
-        # tarball Debian verifies with the release signature).
-        url: https://poppler.freedesktop.org/poppler-26.11.0.tar.xz
-        sha256: 41c32680160addf5a8dd7a830e4869c01e9f6bee1abb91e44fabd1ba9d7828fb
 
   # ---- The app ------------------------------------------------------------
 

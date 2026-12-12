@@ -32,6 +32,13 @@ pub fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Pages in a PDF, counted by hayro (the reader Convertino itself uses).
+pub fn pdf_page_count(path: &Path) -> usize {
+    hayro::hayro_syntax::Pdf::new(std::fs::read(path).unwrap())
+        .map(|p| p.pages().len())
+        .unwrap_or(0)
+}
+
 pub const MARKER: &str = "Hello Convertino";
 
 pub fn sh(program: &str, args: &[&str]) {
@@ -216,8 +223,8 @@ pub fn make_fixtures(dir: &Path) -> Vec<(Format, PathBuf)> {
     out.push((Format::Html, p("page.html")));
     std::fs::write(p("plain.txt"), format!("{MARKER}\nZoë\n")).unwrap();
     out.push((Format::Txt, p("plain.txt")));
-    // Word, Writer and PDF files made by LibreOffice, kept as small
-    // fixtures so the tests need neither it nor Pandoc to build them.
+    // Word, Writer and PDF files, kept as small fixtures so the tests do not
+    // need any office program to build them.
     for name in ["report.docx", "report.odt", "report.pdf"] {
         std::fs::copy(fixture(name), p(name)).unwrap();
     }

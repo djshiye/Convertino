@@ -27,10 +27,7 @@ The sandbox is, in order of preference:
 2. **[Bubblewrap](https://github.com/containers/bubblewrap)**, when the system
    allows unprivileged user namespaces.
 3. **Landlock and seccomp**, when it doesn't, as on a stock Ubuntu 24.04
-   desktop, which blocks them through AppArmor. Everything still works except
-   LibreOffice, which can't run under Landlock. So in this mode **DOCX, ODT
-   and ODS output, and conversions of documents and sheets to PDF, are not
-   offered**. Use the Flatpak, or allow Bubblewrap, to get them back.
+   desktop, which blocks them through AppArmor. Every conversion still works.
 
 If none of these can start, nothing runs, and the ring says how to fix it.
 
@@ -47,13 +44,11 @@ If none of these can start, nothing runs, and the ring says how to fix it.
 ## Build and install
 
 Needs Rust 1.92+, GTK 4.14+, libadwaita 1.5+, and Bubblewrap or Linux 5.13+ (Landlock). Documents and
-spreadsheets (Markdown, HTML, text, DOCX, ODT, CSV, XLSX, XLS, ODS, and PDF
-output) are converted by Convertino itself and need only an installed font.
-Some conversions use outside tools when present; a format whose tool is
-missing is simply not offered: FFmpeg (audio, video), Poppler (PDF input) and
-libheif (HEIC). LibreOffice is optional: when installed it is used for the
-best-looking DOCX/ODT to PDF and for Excel/OpenDocument sheet conversions, and
-nothing is lost when it is missing.
+spreadsheets (Markdown, HTML, text, DOCX, ODT, CSV, XLSX, XLS, ODS and PDF
+input and output) are converted by Convertino itself and need only an
+installed font for PDF output. Two outside tools are used when present; a
+format whose tool is missing is simply not offered: FFmpeg (audio, video) and
+libheif (HEIC).
 
 The packages you need are listed in one place, `build-aux/deps.sh`. This
 command prints the install line for your computer:
@@ -94,7 +89,7 @@ Run `convertino` once from the app grid to set up the shortcut, or run
 
 The Flatpak is the supported way to run Convertino. It has no network access,
 and it can see only your Downloads folder and the files you give it. It brings
-its own copies of FFmpeg, Poppler and the other tools, so you do not install
+its own copies of FFmpeg and libheif, so you do not install
 them.
 
 Build and install it from this folder (needs `flatpak` and `flatpak-builder`,
@@ -104,12 +99,8 @@ and the GNOME 51 runtime, which `flatpak-builder` fetches from Flathub):
         build-dir build-aux/io.github.djshiye.Convertino.yaml
     flatpak run io.github.djshiye.Convertino
 
-LibreOffice (Word, ODT and sheet to PDF) is a separate add-on that Flatpak
-downloads for you. Without it those conversions are not offered.
-
-Two sources in the Flatpak files are not pinned to a checksum yet (Poppler and
-LibreOffice). The build stops until that is done. `build-aux/pin-sources.sh`
-does it. See [`build-aux/README.md`](build-aux/README.md) for the details and
+All sources in the Flatpak files are pinned to a checksum. `build-aux/pin-sources.sh`
+checks that. See [`build-aux/README.md`](build-aux/README.md) for the details and
 for what each permission is for.
 
 ## Design

@@ -1,11 +1,9 @@
 //! End-to-end tests: real sample files, every conversion the menu offers,
 //! run through the real sandbox, with each result opened and checked.
 //!
-//! Needs bubblewrap (or Landlock), FFmpeg, Poppler, fonts and, optionally,
-//! LibreOffice and libheif tools (see README "Development"). Document
-//! pairs run the Rust path, or LibreOffice where it is installed. Sample
-//! files are generated, except a few small Word, Writer and sheet fixtures
-//! made by LibreOffice (`tests/fixtures`).
+//! Needs bubblewrap (or Landlock), FFmpeg, fonts and, optionally, libheif
+//! tools (see README "Development"). Sample files are generated, except a
+//! few small Word, Writer, PDF and sheet fixtures (`tests/fixtures`).
 
 // Test code may panic on purpose: a panic is a failed test.
 #![allow(
@@ -22,7 +20,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use common::{MARKER, engine, make_fixtures};
-use convertino_core::{CancelToken, Capability, Family, Format, Request, SandboxKind, detect};
+use convertino_core::{CancelToken, Family, Format, Request, detect};
 
 fn tool_output(program: &str, args: &[&str]) -> String {
     let o = Command::new(program).args(args).output().unwrap();
@@ -106,12 +104,26 @@ fn office_text(to: Format, path: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-fn pdf_pages(path: &Path) -> u32 {
-    tool_output("pdfinfo", &[path.to_str().unwrap()])
-        .lines()
-        .find_map(|l| l.strip_prefix("Pages:"))
-        .and_then(|n| n.trim().parse().ok())
-        .unwrap_or(0)
+fn pdf_pages(path: &Path) -> usize {
+    common::pdf_page_count(path)
+}
+
+/// The text of a PDF, read by Convertino itself (PDF to DOCX, in the sandbox).
+fn pdf_text(path: &Path) -> Result<String, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let out = engine()
+        .convert(
+            &Request {
+                input: path.to_owned(),
+                to: Format::Docx,
+                folder: Some(dir.path().to_owned()),
+                replace: false,
+            },
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .map_err(|e| format!("reading the PDF text: {e:?}"))?;
+    office_text(Format::Docx, &out.output)
 }
 
 /// Opens one produced file and checks that it is a faithful `to` file.
@@ -174,7 +186,9 @@ fn check_file(from: Format, to: Format, path: &Path) -> Result<(), String> {
                 }
             }
             let content = match to {
-                Format::Pdf => tool_output("pdftotext", &[path.to_str().unwrap(), "-"]),
+                // A picture on a page has no text to read back.
+                Format::Pdf if from.family() == Family::Image => String::new(),
+                Format::Pdf => pdf_text(path)?,
                 Format::Docx | Format::Odt => office_text(to, path)?,
                 _ => text(),
             };
@@ -184,14 +198,8 @@ fn check_file(from: Format, to: Format, path: &Path) -> Result<(), String> {
             if from.family() == Family::Table && !content.contains("Zo") {
                 return fail("lost the table");
             }
-            if from.family() == Family::Image && to == Format::Pdf {
-                let pages = tool_output("pdfinfo", &[path.to_str().unwrap()]);
-                let one = pages
-                    .lines()
-                    .any(|l| l.starts_with("Pages:") && l.split_whitespace().nth(1) == Some("1"));
-                if !one {
-                    return fail("not one page");
-                }
+            if from.family() == Family::Image && to == Format::Pdf && pdf_pages(path) != 1 {
+                return fail("not one page");
             }
         }
         Family::Table => {
@@ -271,15 +279,7 @@ fn every_offered_conversion_produces_a_valid_file() {
         "backend: {kind:?}; failed checks: {:?}; skipped: {:?}",
         caps.failed, caps.skipped
     );
-    match kind {
-        // LibreOffice can't run under Landlock (see sandbox::confine).
-        SandboxKind::Landlock => assert!(
-            caps.failed.iter().all(|c| *c == Capability::Office),
-            "{:?}",
-            caps.failed
-        ),
-        _ => assert!(caps.failed.is_empty(), "{:?}", caps.failed),
-    }
+    assert!(caps.failed.is_empty(), "{:?}", caps.failed);
     let dir = tempfile::tempdir().unwrap();
     let fixtures = make_fixtures(dir.path());
     let covered: Vec<Format> = fixtures.iter().map(|(f, _)| *f).collect();

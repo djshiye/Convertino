@@ -2,7 +2,7 @@
 //!
 //! Inside the sandbox the worker sees:
 //! - read-only system files (`/usr` and a few `/etc` entries for fonts, the
-//!   dynamic linker and LibreOffice),
+//!   dynamic linker),
 //! - the input file, read-only, as `/in/input.<ext>`,
 //! - the job's output folder at `/out` and its scratch folder at `/tmp`,
 //!
@@ -22,7 +22,7 @@ pub const OUT_DIR: &str = "/out";
 
 /// Entries of `/etc` some converters need. Everything else stays hidden,
 /// including `/etc/passwd` and `/etc/group`: no backend needs them
-/// (LibreOffice, FFmpeg, Poppler and libheif were checked).
+/// (FFmpeg and libheif were checked).
 const ETC_ENTRIES: &[&str] = &[
     "/etc/fonts",
     "/etc/ld.so.cache",
@@ -30,7 +30,6 @@ const ETC_ENTRIES: &[&str] = &[
     "/etc/ld.so.conf.d",
     "/etc/alternatives",
     "/etc/localtime",
-    "/etc/libreoffice",
 ];
 
 /// `/usr`, plus the merged-`/usr` links or folders at the top level.

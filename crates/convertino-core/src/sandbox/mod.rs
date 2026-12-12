@@ -151,7 +151,7 @@ pub fn base_env(home: &Path) -> Vec<(OsString, OsString)> {
     vec![
         (
             "PATH".into(),
-            "/app/bin:/app/office/bin:/usr/local/bin:/usr/bin:/bin".into(),
+            "/app/bin:/usr/local/bin:/usr/bin:/bin".into(),
         ),
         ("HOME".into(), home.into()),
         ("TMPDIR".into(), home.into()),
