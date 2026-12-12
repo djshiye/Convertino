@@ -17,14 +17,15 @@ mod model;
 mod odt_read;
 mod odt_write;
 mod pdf_write;
+mod picture;
 mod pkg;
 mod txt_read;
 mod xml;
 
-#[allow(unused_imports)] // Align and PictureKind: used by readers and writers next.
 pub(crate) use model::{
-    Align, Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, xml_escape,
+    Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, xml_escape,
 };
+pub(crate) use picture::{MAX_PIXELS, fit_size, jpeg_info};
 pub(crate) use pkg::Pkg;
 
 use crate::format::Format;
@@ -65,6 +66,17 @@ pub fn table_document(title: &str, rows: Vec<Vec<String>>) -> Document {
     }
 }
 
+/// Writes a document as Markdown with its pictures in a folder: the text,
+/// and the picture files to put in the `<stem> media` folder beside it.
+pub fn write_markdown(doc: &Document, stem: &str) -> (String, Vec<md_write::MediaFile>) {
+    md_write::write_with_media(doc, Some(stem))
+}
+
+/// The name of the folder holding a Markdown file's pictures.
+pub fn markdown_media_dir(stem: &str) -> String {
+    md_write::media_dir(stem)
+}
+
 /// Writes a document as format `to`.
 pub fn write(to: Format, doc: &Document) -> Result<Vec<u8>, WorkerError> {
     match to {
@@ -75,6 +87,12 @@ pub fn write(to: Format, doc: &Document) -> Result<Vec<u8>, WorkerError> {
         Format::Html => Ok(html_write::write(doc).into_bytes()),
         _ => Err(WorkerError::Unsupported),
     }
+}
+
+/// Base64 for tests in other modules.
+#[cfg(test)]
+pub(crate) fn base64_for_tests(data: &[u8]) -> String {
+    picture::base64_encode(data)
 }
 
 #[cfg(test)]

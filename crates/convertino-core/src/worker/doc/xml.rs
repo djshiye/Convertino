@@ -111,3 +111,19 @@ pub fn part<R: Read + Seek>(
     }
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
+
+/// Reads one part of a ZIP package as bytes, if present and at most `max`
+/// bytes long. A larger part reads as absent.
+pub fn part_bytes<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    name: &str,
+    max: usize,
+) -> Option<Vec<u8>> {
+    let file = zip.by_name(name).ok()?;
+    if file.size() > max as u64 {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() <= max).then_some(buf)
+}

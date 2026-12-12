@@ -5,8 +5,28 @@ use ego_tree::iter::Edge;
 use scraper::{Html, Node};
 
 use super::builder::{Builder, Kind};
-use super::model::Document;
+use super::model::{Document, MAX_PICTURE_BYTES, Picture};
+use super::picture::base64_decode;
 use crate::protocol::WorkerError;
+
+/// The bytes of a `data:image/png|jpeg|gif;base64,...` address, if that is
+/// what `src` is. Anything else (a path, a web address, other types or
+/// encodings) is not read.
+fn data_uri(src: &str) -> Option<Vec<u8>> {
+    let src = src.trim_start();
+    let head = src.get(..src.find(',')?)?;
+    let body = src.get(head.len() + 1..)?;
+    let head = head.to_ascii_lowercase();
+    let mut parts = head.strip_prefix("data:")?.split(';');
+    let mime = parts.next()?.trim();
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/jpg" | "image/gif")
+        || !parts.any(|p| p.trim() == "base64")
+        || body.len() > MAX_PICTURE_BYTES / 3 * 4 + 16
+    {
+        return None;
+    }
+    base64_decode(body, MAX_PICTURE_BYTES)
+}
 
 /// Elements whose whole content is left out.
 const IGNORED: &[&str] = &[
@@ -200,7 +220,17 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                         "code" | "kbd" | "samp" | "tt" => is_code = pre == 0,
                         "br" => b.line_break(),
                         "hr" => b.rule(),
-                        "img" => b.image(el.attr("alt").unwrap_or("")),
+                        "img" => {
+                            let alt = el.attr("alt").unwrap_or("").trim();
+                            let data = el
+                                .attr("src")
+                                .filter(|_| b.picture_room())
+                                .and_then(data_uri);
+                            match data {
+                                Some(d) => b.picture(Picture::with_data(alt, d, None)),
+                                None => b.image(alt),
+                            }
+                        }
                         n if FLOW.contains(&n) => b.break_flow(),
                         _ => {}
                     }

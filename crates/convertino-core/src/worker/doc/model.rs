@@ -1,7 +1,7 @@
 //! The document model every reader fills and every writer prints.
 
-// TEMPORARY: pictures, notes and alignment are filled in by the round-4
-// reader and writer work; remove this once they are used.
+// Align and Inline::Note are filled in by the footnote and table-alignment
+// work; remove this once they are used. Pictures no longer need it.
 #![allow(dead_code)]
 
 /// Deepest nesting (lists in quotes in lists ...) a reader keeps. Deeper
@@ -113,6 +113,9 @@ pub const MAX_PICTURE_BYTES: usize = 32 << 20;
 /// Most pictures one document keeps; later ones keep their description.
 pub const MAX_PICTURES: usize = 500;
 
+/// A picture's encoding and shared bytes.
+pub type PictureData = (PictureKind, std::sync::Arc<Vec<u8>>);
+
 /// A picture in a document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
@@ -120,7 +123,7 @@ pub struct Picture {
     pub alt: String,
     /// The encoded bytes, shared so documents clone cheaply. `None` when
     /// only the description is known (a link to a file we cannot read).
-    pub data: Option<(PictureKind, std::sync::Arc<Vec<u8>>)>,
+    pub data: Option<PictureData>,
     /// Size the source asked for, in points, if it said.
     pub size_pt: Option<(f32, f32)>,
 }

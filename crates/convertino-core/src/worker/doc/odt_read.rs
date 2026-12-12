@@ -3,10 +3,12 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::Arc;
 
 use super::builder::{Builder, Kind};
-use super::model::Document;
-use super::xml::{Elem, Ev, parse, part};
+use super::model::{Document, MAX_PICTURE_BYTES, Picture, PictureData, PictureKind};
+use super::picture::css_points;
+use super::xml::{Elem, Ev, parse, part, part_bytes};
 use crate::protocol::WorkerError;
 
 /// Formatting an automatic style asks for.
@@ -16,9 +18,23 @@ struct Look {
     italic: bool,
 }
 
+/// A `draw:frame` while its content streams by.
 #[derive(Default)]
-struct Reader {
+struct Frame {
+    href: Option<String>,
+    title: String,
+    desc: String,
+    size: Option<(f32, f32)>,
+    /// Which of the two texts is being read.
+    text: Option<bool>,
+}
+
+#[derive(Default)]
+struct Reader<'a> {
     b: Builder,
+    zip: Option<zip::ZipArchive<Cursor<&'a [u8]>>>,
+    media: HashMap<String, Option<PictureData>>,
+    frame: Option<Frame>,
     looks: HashMap<String, Look>,
     /// Numbered levels per list style name.
     numbered: HashMap<String, Vec<bool>>,
@@ -36,13 +52,41 @@ struct Reader {
     styles_only: bool,
 }
 
-impl Reader {
+impl Reader<'_> {
     fn event(&mut self, ev: Ev) {
         if self.skip > 0 {
             match ev {
-                Ev::Start(_) => self.skip += 1,
-                Ev::End(_) => self.skip -= 1,
-                Ev::Text(_) => {}
+                Ev::Start(e) => {
+                    if let Some(f) = self.frame.as_mut() {
+                        match e.name.as_str() {
+                            "image" if f.href.is_none() => {
+                                f.href = e.attr("href").map(str::to_owned);
+                            }
+                            "title" => f.text = Some(true),
+                            "desc" => f.text = Some(false),
+                            _ => {}
+                        }
+                    }
+                    self.skip += 1;
+                }
+                Ev::End(_) => {
+                    self.skip -= 1;
+                    if let Some(f) = self.frame.as_mut() {
+                        f.text = None;
+                    }
+                    if self.skip == 0 && self.frame.is_some() {
+                        self.finish_frame();
+                    }
+                }
+                Ev::Text(t) => {
+                    if let Some(f) = self.frame.as_mut() {
+                        match f.text {
+                            Some(true) => f.title.push_str(&t),
+                            Some(false) => f.desc.push_str(&t),
+                            None => {}
+                        }
+                    }
+                }
             }
             return;
         }
@@ -55,6 +99,46 @@ impl Reader {
                 }
             }
         }
+    }
+
+    /// Ends a `draw:frame`: a picture from the package, if it holds one.
+    fn finish_frame(&mut self) {
+        let Some(f) = self.frame.take() else {
+            return;
+        };
+        let href = f.href.as_deref().map(|h| h.trim_start_matches("./"));
+        let data = match href {
+            Some(h) if self.b.picture_room() && !h.contains("..") && !h.contains(':') => {
+                self.load(h)
+            }
+            _ => None,
+        };
+        let alt = [f.desc.trim(), f.title.trim()]
+            .into_iter()
+            .find(|t| !t.is_empty())
+            .unwrap_or_default();
+        if data.is_none() && alt.is_empty() {
+            return;
+        }
+        self.b.picture(Picture {
+            alt: alt.to_owned(),
+            data,
+            size_pt: f.size,
+        });
+    }
+
+    fn load(&mut self, name: &str) -> Option<PictureData> {
+        if let Some(hit) = self.media.get(name) {
+            return hit.clone();
+        }
+        let loaded = self
+            .zip
+            .as_mut()
+            .and_then(|z| part_bytes(z, name, MAX_PICTURE_BYTES))
+            .filter(|d| self.b.picture_allows(d.len()))
+            .and_then(|d| Some((PictureKind::sniff(&d)?, Arc::new(d))));
+        self.media.insert(name.to_owned(), loaded.clone());
+        loaded
     }
 
     fn lookup(&self, e: &Elem) -> Look {
@@ -78,8 +162,19 @@ impl Reader {
             return;
         }
         match e.name.as_str() {
-            "tracked-changes" | "note" | "annotation" | "sequence-decls" | "frame" | "forms"
-            | "scripts" | "font-face-decls" => self.skip = 1,
+            "tracked-changes" | "note" | "annotation" | "sequence-decls" | "forms" | "scripts"
+            | "font-face-decls" => self.skip = 1,
+            "frame" => {
+                self.skip = 1;
+                let size = match (e.attr("width"), e.attr("height")) {
+                    (Some(w), Some(h)) => css_points(w).zip(css_points(h)),
+                    _ => None,
+                };
+                self.frame = Some(Frame {
+                    size: size.filter(|(w, h)| *w > 0.0 && *h > 0.0),
+                    ..Frame::default()
+                });
+            }
             "h" => {
                 let level = e
                     .attr("outline-level")
@@ -251,7 +346,10 @@ impl Reader {
 pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| WorkerError::Damaged)?;
     let content = part(&mut zip, "content.xml")?.ok_or(WorkerError::Damaged)?;
-    let mut r = Reader::default();
+    let mut r = Reader {
+        zip: zip::ZipArchive::new(Cursor::new(data)).ok(),
+        ..Reader::default()
+    };
     // Named styles (such as a "Strong" span style) live in styles.xml.
     if let Some(s) = part(&mut zip, "styles.xml")? {
         r.styles_only = true;

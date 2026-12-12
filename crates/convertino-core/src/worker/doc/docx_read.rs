@@ -1,12 +1,14 @@
 //! DOCX (Office Open XML) to the document model: paragraphs, heading
-//! styles, bold and italic, lists, tables and links. Pictures are dropped.
+//! styles, bold and italic, lists, tables, links and embedded pictures.
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::Arc;
 
 use super::builder::{Builder, Kind};
-use super::model::Document;
-use super::xml::{Elem, Ev, parse, part};
+use super::model::{Document, MAX_PICTURE_BYTES, Picture, PictureData, PictureKind};
+use super::picture::css_points;
+use super::xml::{Elem, Ev, parse, part, part_bytes};
 use crate::protocol::WorkerError;
 
 /// Heading level from a style id or name such as `Heading2` or `heading 2`.
@@ -72,19 +74,109 @@ fn numbering(xml: &str) -> Result<HashMap<(String, u8), bool>, WorkerError> {
     Ok(out)
 }
 
-/// Link targets by relationship id.
-fn relationships(xml: &str) -> Result<HashMap<String, String>, WorkerError> {
-    let mut map = HashMap::new();
+/// Relationship targets by id: external ones (links) and part names inside
+/// the package (pictures). External pictures are never fetched.
+#[derive(Default)]
+struct Rels {
+    external: HashMap<String, String>,
+    internal: HashMap<String, String>,
+}
+
+fn relationships(xml: &str) -> Result<Rels, WorkerError> {
+    let mut rels = Rels::default();
     parse(xml, |ev| {
         if let Ev::Start(e) = ev
             && e.name == "Relationship"
-            && e.attr("TargetMode") == Some("External")
             && let (Some(id), Some(t)) = (e.attr("Id"), e.attr("Target"))
         {
+            let map = if e.attr("TargetMode") == Some("External") {
+                &mut rels.external
+            } else {
+                &mut rels.internal
+            };
             map.insert(id.to_owned(), t.to_owned());
         }
     })?;
-    Ok(map)
+    Ok(rels)
+}
+
+/// The package part a relationship target names, relative to `word/`.
+fn part_name(target: &str) -> Option<String> {
+    let mut parts: Vec<&str> = if target.starts_with('/') {
+        Vec::new()
+    } else {
+        vec!["word"]
+    };
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// A picture's details while its `w:drawing` or `w:pict` streams by.
+#[derive(Default)]
+struct Draw {
+    embed: Option<String>,
+    alt: Option<String>,
+    cx: Option<f32>,
+    cy: Option<f32>,
+}
+
+impl Draw {
+    fn element(&mut self, e: &Elem) {
+        match e.name.as_str() {
+            "extent" => {
+                let emu = |k| e.attr(k).and_then(|v| v.parse::<f32>().ok());
+                self.cx = self.cx.or(emu("cx"));
+                self.cy = self.cy.or(emu("cy"));
+            }
+            "docPr" => {
+                let pick = |k| e.attr(k).map(str::trim).filter(|v| !v.is_empty());
+                if self.alt.is_none() {
+                    self.alt = pick("descr")
+                        .or(pick("title"))
+                        .or(pick("name"))
+                        .map(str::to_owned);
+                }
+            }
+            "blip" => {
+                if self.embed.is_none() {
+                    self.embed = e.attr("embed").map(str::to_owned);
+                }
+            }
+            // VML: `v:imagedata r:id` inside `v:shape style="width:..;height:.."`.
+            "imagedata" => {
+                if self.embed.is_none() {
+                    self.embed = e.attr("id").map(str::to_owned);
+                }
+                if self.alt.is_none() {
+                    self.alt = e.attr("title").map(str::to_owned);
+                }
+            }
+            "shape" => {
+                let style = e.attr("style").unwrap_or_default();
+                let find = |key: &str| {
+                    style
+                        .split(';')
+                        .filter_map(|kv| kv.split_once(':'))
+                        .find(|(k, _)| k.trim() == key)
+                        .and_then(|(_, v)| css_points(v))
+                };
+                self.cx = self.cx.or(find("width").map(|p| p * 12700.0));
+                self.cy = self.cy.or(find("height").map(|p| p * 12700.0));
+                if self.alt.is_none() {
+                    self.alt = e.attr("alt").map(str::to_owned);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Paragraph state while its tags stream by.
@@ -125,11 +217,15 @@ impl Run {
     }
 }
 
-struct Reader {
+struct Reader<'a> {
     b: Builder,
+    zip: zip::ZipArchive<Cursor<&'a [u8]>>,
+    /// Picture bytes by part name, so a picture used twice is kept once.
+    media: HashMap<String, Option<PictureData>>,
+    draw: Option<Draw>,
     styles: HashMap<String, u8>,
     numbering: HashMap<(String, u8), bool>,
-    rels: HashMap<String, String>,
+    rels: Rels,
     paras: Vec<Para>,
     /// Open list levels: whether each is numbered.
     lists: Vec<bool>,
@@ -139,7 +235,7 @@ struct Reader {
     in_text: bool,
 }
 
-impl Reader {
+impl Reader<'_> {
     fn close_lists(&mut self, keep: usize) {
         while self.lists.len() > keep {
             self.b.end(); // item
@@ -231,11 +327,70 @@ impl Reader {
         }
     }
 
+    /// The bytes of the picture part a relationship id names.
+    fn load(&mut self, id: &str) -> Option<PictureData> {
+        let name = part_name(self.rels.internal.get(id)?)?;
+        if let Some(hit) = self.media.get(&name) {
+            return hit.clone();
+        }
+        let loaded = part_bytes(&mut self.zip, &name, MAX_PICTURE_BYTES)
+            .filter(|d| self.b.picture_allows(d.len()))
+            .and_then(|d| Some((PictureKind::sniff(&d)?, Arc::new(d))));
+        self.media.insert(name, loaded.clone());
+        loaded
+    }
+
+    /// Ends a `w:drawing` or `w:pict`: the picture goes into the paragraph.
+    fn finish_picture(&mut self) {
+        let Some(d) = self.draw.take() else {
+            return;
+        };
+        let data = match &d.embed {
+            Some(id) if self.b.picture_room() => self.load(id),
+            _ => None,
+        };
+        let size_pt = match (d.cx, d.cy) {
+            (Some(x), Some(y)) if x > 0.0 && y > 0.0 => Some((x / 12700.0, y / 12700.0)),
+            _ => None,
+        };
+        let pic = Picture {
+            alt: d.alt.unwrap_or_default(),
+            data,
+            size_pt,
+        };
+        if pic.data.is_none() && pic.alt.trim().is_empty() {
+            return;
+        }
+        // Text before the picture in the same run comes first.
+        let fmt = self.run.as_ref().map(|r| (r.bold, r.italic, r.mono));
+        self.end_run();
+        if let Some((bold, italic, mono)) = fmt {
+            self.run = Some(Run {
+                bold,
+                italic,
+                mono,
+                ..Run::default()
+            });
+        }
+        self.open_para();
+        self.b.picture(pic);
+    }
+
     fn event(&mut self, ev: Ev) {
         if self.skip > 0 {
             match ev {
-                Ev::Start(_) => self.skip += 1,
-                Ev::End(_) => self.skip -= 1,
+                Ev::Start(e) => {
+                    if let Some(d) = self.draw.as_mut() {
+                        d.element(&e);
+                    }
+                    self.skip += 1;
+                }
+                Ev::End(_) => {
+                    self.skip -= 1;
+                    if self.skip == 0 && self.draw.is_some() {
+                        self.finish_picture();
+                    }
+                }
                 Ev::Text(_) => {}
             }
             return;
@@ -258,8 +413,15 @@ impl Reader {
         let on = || !matches!(val, Some("0" | "false" | "off" | "none"));
         match e.name.as_str() {
             // Content that repeats or is not part of the visible text.
-            "Fallback" | "del" | "instrText" | "drawing" | "pict" | "footnoteReference"
-            | "endnoteReference" | "delText" => self.skip = 1,
+            "Fallback" | "del" | "instrText" | "footnoteReference" | "endnoteReference"
+            | "delText" => self.skip = 1,
+            // Pictures: nothing inside is text, but their details are kept.
+            "drawing" | "pict" => {
+                self.skip = 1;
+                let mut d = Draw::default();
+                d.element(e);
+                self.draw = Some(d);
+            }
             "tbl" => {
                 if !self.b.in_kind(|k| matches!(k, Kind::Cell)) {
                     self.close_lists(0);
@@ -304,7 +466,7 @@ impl Reader {
                 self.link += 1;
                 let url = e
                     .attr("id")
-                    .and_then(|i| self.rels.get(i))
+                    .and_then(|i| self.rels.external.get(i))
                     .cloned()
                     .unwrap_or_default();
                 // Kept even when empty so the close below stays balanced.
@@ -385,6 +547,9 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
     let main = part(&mut zip, "word/document.xml")?.ok_or(WorkerError::Damaged)?;
     let mut r = Reader {
         b: Builder::new(),
+        zip: zip::ZipArchive::new(Cursor::new(data)).map_err(|_| WorkerError::Damaged)?,
+        media: HashMap::new(),
+        draw: None,
         styles: match part(&mut zip, "word/styles.xml")? {
             Some(x) => styles(&x)?,
             None => HashMap::new(),
@@ -395,7 +560,7 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
         },
         rels: match part(&mut zip, "word/_rels/document.xml.rels")? {
             Some(x) => relationships(&x)?,
-            None => HashMap::new(),
+            None => Rels::default(),
         },
         paras: Vec::new(),
         lists: Vec::new(),

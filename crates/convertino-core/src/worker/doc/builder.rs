@@ -1,7 +1,8 @@
 //! Builds a [`Document`] from the events a reader sees, taking care of
 //! nesting limits, loose text and whitespace so each reader stays small.
 
-use super::model::{Block, Document, Inline, Inlines, MAX_DEPTH, blocks_to_inlines};
+use super::model::{Block, Document, Inline, Inlines, MAX_DEPTH, Picture, blocks_to_inlines};
+use super::picture::Budget;
 
 /// What an open container will become.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +73,7 @@ pub struct Builder {
     stack: Vec<Frame>,
     /// Containers refused for being too deep; their content joins the parent.
     overflow: usize,
+    pictures: Budget,
 }
 
 impl Default for Builder {
@@ -80,6 +82,7 @@ impl Default for Builder {
             root: Frame::new(Kind::Quote),
             stack: Vec::new(),
             overflow: 0,
+            pictures: Budget::default(),
         }
     }
 }
@@ -154,6 +157,11 @@ impl Builder {
                 }
             }
             Kind::Paragraph => {
+                // Pictures found inside the paragraph come out before the
+                // text that follows them.
+                for b in std::mem::take(&mut f.blocks) {
+                    self.push_block(b);
+                }
                 let i = trim(std::mem::take(&mut f.inlines));
                 if !i.is_empty() {
                     self.push_block(Block::Paragraph(i));
@@ -338,6 +346,56 @@ impl Builder {
             }
         } else if !alt.is_empty() {
             self.push_block(Block::Image(super::Picture::alt_only(alt)));
+        }
+    }
+
+    /// Whether the document may still keep another picture's bytes.
+    pub fn picture_room(&self) -> bool {
+        self.pictures.has_room()
+    }
+
+    /// Whether a picture of `bytes` still fits the document's budget.
+    pub fn picture_allows(&self, bytes: usize) -> bool {
+        self.pictures.allows(bytes)
+    }
+
+    /// Adds a picture. One that is over the document's budget keeps only
+    /// its description. Inside a paragraph the picture ends up before the
+    /// paragraph's remaining text.
+    pub fn picture(&mut self, mut pic: Picture) {
+        if let Some((_, d)) = &pic.data {
+            if self.pictures.allows(d.len()) {
+                self.pictures.take(d.len());
+            } else {
+                pic.data = None;
+            }
+        }
+        if pic.data.is_none() {
+            return self.image(&pic.alt);
+        }
+        // Look through emphasis and links for the paragraph they sit in.
+        let mut idx = self.stack.len();
+        while idx > 0
+            && self
+                .stack
+                .get(idx - 1)
+                .is_some_and(|f| matches!(f.kind, Kind::Strong | Kind::Emph | Kind::Link(_)))
+        {
+            idx -= 1;
+        }
+        let top_level = idx == self.stack.len();
+        let at = idx.checked_sub(1).and_then(|i| self.stack.get_mut(i));
+        match at {
+            Some(f) if f.kind == Kind::Paragraph => {
+                let loose = trim(std::mem::take(&mut f.inlines));
+                if !loose.is_empty() {
+                    f.blocks.push(Block::Paragraph(loose));
+                }
+                f.blocks.push(Block::Image(pic));
+            }
+            Some(f) if f.kind.is_inline() => self.image(&pic.alt),
+            _ if top_level => self.push_block(Block::Image(pic)),
+            _ => self.image(&pic.alt),
         }
     }
 
