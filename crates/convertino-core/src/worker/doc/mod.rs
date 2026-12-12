@@ -23,7 +23,8 @@ mod xml;
 
 #[allow(unused_imports)] // Align and PictureKind: used by readers and writers next.
 pub(crate) use model::{
-    Align, Block, Document, Inline, Inlines, Picture, PictureKind, safe_url, xml_escape,
+    Align, Block, Document, Inline, Inlines, Picture, PictureKind, inline_text, safe_url,
+    xml_escape,
 };
 pub(crate) use pkg::Pkg;
 
@@ -79,3 +80,5 @@ pub fn write(to: Format, doc: &Document) -> Result<Vec<u8>, WorkerError> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_notes;
