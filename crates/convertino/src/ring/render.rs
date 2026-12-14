@@ -16,6 +16,7 @@ impl Ring {
             hub.remove_css_class("note")
         }
         st.set_family_mode(phase == Phase::Idle);
+        hub.set_tooltip_text(model::hub_tooltip(&phase, &state.files).as_deref());
         let wedges = st.wedges();
         clear(&st.top());
         clear(&st.bottom());
@@ -225,7 +226,6 @@ impl Ring {
             if let Some(t) = &self.0.state.borrow().preview {
                 hub.set_preview(Some(t));
             }
-            hub.set_tooltip_text(Some(&name));
             hub.update_property(&[gtk::accessible::Property::Label(&format!(
                 "{name}, {}, {}",
                 first.format.description(),
@@ -235,7 +235,6 @@ impl Ring {
             let label = model::batch_label(files);
             let total: u64 = files.iter().map(|f| f.size).sum();
             hub.set_text(Some(icon), &label, &model::human_size(total));
-            hub.set_tooltip_text(None);
             hub.update_property(&[gtk::accessible::Property::Label(&label)]);
         }
     }
@@ -293,9 +292,10 @@ impl Ring {
         for (n, (w, fam)) in wedges.iter().zip(FAMILIES).enumerate() {
             w.add_css_class("family");
             w.set_content(fam.label, "", Some(fam.icon), Some(n + 1));
-            w.set_accessible_role_label(fam.action, &(n + 1).to_string());
-            // Said after the name, in place of the tooltip.
-            w.update_property(&[gtk::accessible::Property::Description(fam.label)]);
+            // The name is the visible label (WCAG 2.5.3); what it does is
+            // said after it, in place of the tooltip.
+            w.set_accessible_role_label(fam.label, &(n + 1).to_string());
+            w.update_property(&[gtk::accessible::Property::Description(fam.action)]);
             w.set_tooltip_text(Some(&format!("{} · {}", fam.label, n + 1)));
         }
     }

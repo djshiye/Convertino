@@ -9,11 +9,13 @@
 mod builder;
 mod docx_parts;
 mod docx_read;
+mod docx_run;
 mod docx_write;
 mod html_read;
 mod html_write;
 mod md_read;
 mod md_write;
+mod merge;
 mod model;
 mod odt_read;
 mod odt_write;
@@ -115,6 +117,8 @@ pub(crate) fn base64_for_tests(data: &[u8]) -> String {
 mod tests;
 #[cfg(test)]
 mod tests_breaks;
+#[cfg(test)]
+mod tests_fidelity;
 #[cfg(test)]
 mod tests_notes;
 #[cfg(test)]

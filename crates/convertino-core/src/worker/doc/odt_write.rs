@@ -41,10 +41,10 @@ fn styles() -> String {
     s
 }
 
-/// Automatic styles: spans by (bold, italic, code), lists, tables.
+/// Automatic styles: spans by (bold, italic, code, strike), lists, tables.
 fn auto_styles() -> String {
     let mut s = String::from("<office:automatic-styles>");
-    for bits in 1..8u8 {
+    for bits in 1..16u8 {
         let mut props = String::new();
         if bits & 1 != 0 {
             props.push_str(" fo:font-weight=\"bold\"");
@@ -54,6 +54,9 @@ fn auto_styles() -> String {
         }
         if bits & 4 != 0 {
             props.push_str(" fo:font-family=\"'Courier New'\"");
+        }
+        if bits & 8 != 0 {
+            props.push_str(" style:text-line-through-style=\"solid\"");
         }
         s.push_str(&format!("<style:style style:name=\"S{bits}\" style:family=\"text\"><style:text-properties{props}/></style:style>"));
     }
@@ -152,6 +155,7 @@ impl W {
                 Inline::Text(t) => self.span(bits, |o| text(t, o)),
                 Inline::Strong(c) => self.inlines(c, bits | 1),
                 Inline::Emph(c) => self.inlines(c, bits | 2),
+                Inline::Strike(c) => self.inlines(c, bits | 8),
                 Inline::Code(t) => self.span(bits | 4, |o| text(t, o)),
                 Inline::LineBreak => self.out.push_str("<text:line-break/>"),
                 Inline::Note(b) => {
@@ -206,12 +210,23 @@ impl W {
                     self.out.push_str("</text:h>");
                 }
                 Block::Paragraph(i) => self.para(para_style, i, 0),
-                Block::List { ordered, items } => {
+                Block::List {
+                    ordered,
+                    start,
+                    items,
+                } => {
                     let style = if *ordered { "LN" } else { "LB" };
                     self.out
                         .push_str(&format!("<text:list text:style-name=\"{style}\">"));
-                    for item in items {
-                        self.out.push_str("<text:list-item>");
+                    for (n, item) in items.iter().enumerate() {
+                        // A list that starts past 1 says so on its first item.
+                        if n == 0 && *ordered && *start != 1 {
+                            self.out.push_str(&format!(
+                                "<text:list-item text:start-value=\"{start}\">"
+                            ));
+                        } else {
+                            self.out.push_str("<text:list-item>");
+                        }
                         if item.is_empty() {
                             self.out.push_str("<text:p text:style-name=\"Standard\"/>");
                         }

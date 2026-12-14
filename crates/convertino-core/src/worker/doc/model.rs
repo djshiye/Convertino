@@ -28,6 +28,9 @@ pub enum Block {
     List {
         /// Whether the items are numbered.
         ordered: bool,
+        /// The number of the first item when numbered (1 usually); unused
+        /// for bullets.
+        start: u32,
         /// The items.
         items: Vec<Vec<Block>>,
     },
@@ -171,6 +174,8 @@ pub enum Inline {
     Strong(Inlines),
     /// Italic.
     Emph(Inlines),
+    /// Struck through.
+    Strike(Inlines),
     /// Code in a text line.
     Code(String),
     /// A link.
@@ -234,7 +239,7 @@ fn push_inline_text(items: &[Inline], out: &mut String) {
     for i in items {
         match i {
             Inline::Text(t) | Inline::Code(t) => out.push_str(t),
-            Inline::Strong(c) | Inline::Emph(c) => push_inline_text(c, out),
+            Inline::Strong(c) | Inline::Emph(c) | Inline::Strike(c) => push_inline_text(c, out),
             Inline::Link { text, .. } => push_inline_text(text, out),
             Inline::LineBreak => out.push('\n'),
             // A note's text is not part of the line it is attached to.

@@ -185,6 +185,8 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
     let mut skip = 0usize;
     let mut pre = 0usize;
     let mut code = 0usize;
+    // A line break was just added: HTML drops the spaces that follow it.
+    let mut after_break = false;
     for edge in html.tree.root().traverse() {
         match edge {
             Edge::Open(node) => match node.value() {
@@ -221,7 +223,11 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                         }
                         "ul" | "ol" | "menu" | "dir" => {
                             b.break_flow();
-                            b.begin(Kind::List(name == "ol"));
+                            let start = el
+                                .attr("start")
+                                .and_then(|v| v.trim().parse::<u32>().ok())
+                                .unwrap_or(1);
+                            b.begin(Kind::List((name == "ol").then_some(start)));
                             opened = 1;
                         }
                         "li" => {
@@ -266,6 +272,10 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                             b.begin(Kind::Emph);
                             opened = 1;
                         }
+                        "s" | "del" | "strike" => {
+                            b.begin(Kind::Strike);
+                            opened = 1;
+                        }
                         "a" => {
                             if let Some(href) = el.attr("href") {
                                 b.begin(Kind::Link(href.trim().to_owned()));
@@ -273,7 +283,10 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                             }
                         }
                         "code" | "kbd" | "samp" | "tt" => is_code = pre == 0,
-                        "br" => b.line_break(),
+                        "br" => {
+                            b.line_break();
+                            after_break = true;
+                        }
                         "hr" => b.rule(),
                         "img" => {
                             let alt = el.attr("alt").unwrap_or("").trim();
@@ -306,10 +319,17 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                     let s: &str = t;
                     if pre > 0 {
                         b.text(s);
-                    } else if code > 0 {
-                        b.code(&collapse(s));
                     } else {
-                        b.text(&collapse(s));
+                        let mut s = collapse(s);
+                        if after_break {
+                            s = s.trim_start().to_owned();
+                        }
+                        after_break &= s.is_empty();
+                        if code > 0 {
+                            b.code(&s);
+                        } else {
+                            b.text(&s);
+                        }
                     }
                 }
                 _ => {}

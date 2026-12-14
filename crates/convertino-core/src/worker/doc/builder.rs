@@ -17,8 +17,8 @@ pub enum Kind {
     Heading(u8),
     /// A paragraph.
     Paragraph,
-    /// A list; `true` when numbered.
-    List(bool),
+    /// A list; the first number when numbered, `None` for bullets.
+    List(Option<u32>),
     /// A list item.
     Item,
     /// A block quotation.
@@ -35,6 +35,8 @@ pub enum Kind {
     Strong,
     /// Italic text.
     Emph,
+    /// Struck-through text.
+    Strike,
     /// A link to this address.
     Link(String),
     /// A footnote; ends as an [`Inline::Note`] in the text around it.
@@ -45,7 +47,12 @@ impl Kind {
     fn is_inline(&self) -> bool {
         matches!(
             self,
-            Kind::Heading(_) | Kind::Paragraph | Kind::Strong | Kind::Emph | Kind::Link(_)
+            Kind::Heading(_)
+                | Kind::Paragraph
+                | Kind::Strong
+                | Kind::Emph
+                | Kind::Strike
+                | Kind::Link(_)
         )
     }
 }
@@ -159,7 +166,7 @@ impl Builder {
         }
         let mut frame = Frame::new(kind);
         if needs_list {
-            self.stack.push(Frame::new(Kind::List(false)));
+            self.stack.push(Frame::new(Kind::List(None)));
             frame.implicit_list = true;
         }
         self.stack.push(frame);
@@ -198,10 +205,11 @@ impl Builder {
                     self.push_block(Block::Paragraph(i));
                 }
             }
-            Kind::List(ordered) => {
+            Kind::List(first) => {
                 if !f.items.is_empty() {
                     self.push_block(Block::List {
-                        ordered,
+                        ordered: first.is_some(),
+                        start: first.unwrap_or(1),
                         items: f.items,
                     });
                 }
@@ -290,7 +298,7 @@ impl Builder {
                 // Notes inside notes are dropped, and so are those past the cap.
                 self.note(blocks);
             }
-            Kind::Strong | Kind::Emph | Kind::Link(_) => {
+            Kind::Strong | Kind::Emph | Kind::Strike | Kind::Link(_) => {
                 let i = std::mem::take(&mut f.inlines);
                 if i.is_empty() {
                     return;
@@ -298,6 +306,7 @@ impl Builder {
                 let node = match f.kind {
                     Kind::Strong => Inline::Strong(i),
                     Kind::Emph => Inline::Emph(i),
+                    Kind::Strike => Inline::Strike(i),
                     Kind::Link(url) => Inline::Link { text: i, url },
                     _ => return,
                 };
@@ -411,6 +420,21 @@ impl Builder {
         self.top().inlines.push(Inline::Note(blocks));
     }
 
+    /// States the number the open numbered list starts at, when its first
+    /// item says so. Ignored once the list has items or for bullets.
+    pub fn list_start(&mut self, start: u32) {
+        if let Some(f) = self
+            .stack
+            .iter_mut()
+            .rev()
+            .find(|f| matches!(f.kind, Kind::List(_)))
+            && f.items.is_empty()
+            && let Kind::List(Some(n)) = &mut f.kind
+        {
+            *n = start;
+        }
+    }
+
     /// States the alignment of the open cell (the first one said counts).
     pub fn cell_align(&mut self, a: Align) {
         if let Some(f) = self.stack.iter_mut().rev().find(|f| f.kind == Kind::Cell)
@@ -508,10 +532,12 @@ impl Builder {
         // Look through emphasis and links for the paragraph they sit in.
         let mut idx = self.stack.len();
         while idx > 0
-            && self
-                .stack
-                .get(idx - 1)
-                .is_some_and(|f| matches!(f.kind, Kind::Strong | Kind::Emph | Kind::Link(_)))
+            && self.stack.get(idx - 1).is_some_and(|f| {
+                matches!(
+                    f.kind,
+                    Kind::Strong | Kind::Emph | Kind::Strike | Kind::Link(_)
+                )
+            })
         {
             idx -= 1;
         }
@@ -543,36 +569,4 @@ impl Builder {
             blocks,
         }
     }
-}
-
-/// Joins neighbouring quotation paragraphs into one quotation and
-/// neighbouring code paragraphs into one code block.
-pub fn merge_runs(blocks: Vec<Block>, depth: usize) -> Vec<Block> {
-    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
-    for b in blocks {
-        match (out.last_mut(), b) {
-            (Some(Block::Quote(prev)), Block::Quote(more)) => prev.extend(more),
-            (Some(Block::CodeBlock(prev)), Block::CodeBlock(more)) => {
-                prev.push('\n');
-                prev.push_str(&more);
-            }
-            (_, b) => out.push(b),
-        }
-    }
-    if depth >= MAX_DEPTH {
-        return out;
-    }
-    out.into_iter()
-        .map(|b| match b {
-            Block::Quote(c) => Block::Quote(merge_runs(c, depth + 1)),
-            Block::List { ordered, items } => Block::List {
-                ordered,
-                items: items
-                    .into_iter()
-                    .map(|i| merge_runs(i, depth + 1))
-                    .collect(),
-            },
-            other => other,
-        })
-        .collect()
 }

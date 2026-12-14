@@ -424,10 +424,7 @@ impl Ring {
             self.set_phase(Phase::Success);
             self.focus_default();
             let (title, sub) = success_text(&self.0.state.borrow(), &self.downloads());
-            self.announce(
-                &format!("Converted. {title} {}. Open button.", spoken(&sub)),
-                true,
-            );
+            self.announce(&format!("Converted. {title} {}.", spoken(&sub)), true);
             if !visible {
                 self.notify_done(&title, true);
             }

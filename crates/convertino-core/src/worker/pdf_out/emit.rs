@@ -130,7 +130,17 @@ impl<'a> Writer<'a> {
         let mut seg: Vec<(u16, f32)> = Vec::new();
         let mut seg_key: Option<SegKey> = None;
         let (mut seg_x, mut seg_y) = (x, y);
+        // Struck-through runs: where each starts and ends, size and colour.
+        let mut lines: Vec<(f32, f32, f32, bool)> = Vec::new();
+        let mut open: Option<f32> = None;
         for g in glyphs.iter().filter(|g| !g.hard) {
+            if g.strike && open.is_none() {
+                open = Some(cx);
+            } else if !g.strike
+                && let Some(from) = open.take()
+            {
+                lines.push((from, cx, g.size, g.link != NO_LINK));
+            }
             let key = (g.font, g.size.to_bits(), g.link);
             let shifted = g.dx != 0.0 || g.dy != 0.0;
             if seg_key != Some(key) || shifted {
@@ -160,6 +170,21 @@ impl<'a> Writer<'a> {
             }
         }
         self.flush(c, ph, &mut seg, seg_key, (seg_x, seg_y));
+        if let (Some(from), Some(last)) = (open, glyphs.iter().rfind(|g| !g.hard)) {
+            lines.push((from, cx, last.size, last.link != NO_LINK));
+        }
+        for (from, to, size, link) in lines {
+            // A thin rule at about mid x-height, in the text's colour.
+            let [r, g, b] = if link { LINK_RGB } else { BLACK };
+            let at = fin(ph - y + size * 0.28);
+            c.save_state()
+                .set_stroke_rgb(r, g, b)
+                .set_line_width((size * 0.06).max(0.4))
+                .move_to(fin(from), at)
+                .line_to(fin(to), at)
+                .stroke();
+            c.restore_state();
+        }
     }
 
     fn flush(

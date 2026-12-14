@@ -17,6 +17,7 @@ fn glyph(adv: f32, brk: bool, space: bool) -> Glyph {
         dy: 0.0,
         size: 10.0,
         link: NO_LINK,
+        strike: false,
         chars: ['x', '\0', '\0'],
         brk,
         space,
@@ -266,6 +267,7 @@ fn odd_text_never_panics() {
             },
             Block::List {
                 ordered: true,
+                start: 1,
                 items: vec![vec![], vec![para(t)]],
             },
             Block::Quote(vec![Block::Quote(vec![para(t)])]),

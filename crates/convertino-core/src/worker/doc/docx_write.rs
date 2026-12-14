@@ -56,8 +56,9 @@ fn styles() -> String {
 }
 
 /// Bullet and numbered level definitions, plus one number instance per
-/// numbered list so each starts at 1.
-fn numbering(ordered_lists: usize) -> String {
+/// numbered list, each with the number its list starts at: the entry is the
+/// list's first number and the depth it sits at.
+fn numbering(ordered_lists: &[(u32, usize)]) -> String {
     let mut s = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:numbering {NS}>"
     );
@@ -77,14 +78,15 @@ fn numbering(ordered_lists: usize) -> String {
         s.push_str("</w:abstractNum>");
     }
     s.push_str("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
-    for n in 0..ordered_lists {
+    for (n, (start, at)) in ordered_lists.iter().enumerate() {
         s.push_str(&format!(
             "<w:num w:numId=\"{}\"><w:abstractNumId w:val=\"1\"/>",
             n + 2
         ));
         for l in 0..9 {
+            let v = if l == *at { *start } else { 1 };
             s.push_str(&format!(
-                "<w:lvlOverride w:ilvl=\"{l}\"><w:startOverride w:val=\"1\"/></w:lvlOverride>"
+                "<w:lvlOverride w:ilvl=\"{l}\"><w:startOverride w:val=\"{v}\"/></w:lvlOverride>"
             ));
         }
         s.push_str("</w:num>");
@@ -97,6 +99,7 @@ fn numbering(ordered_lists: usize) -> String {
 struct Fmt {
     bold: bool,
     italic: bool,
+    strike: bool,
     code: bool,
     link: bool,
 }
@@ -105,7 +108,8 @@ struct Fmt {
 struct W {
     out: String,
     links: Vec<String>,
-    ordered_lists: usize,
+    /// First number and depth of each numbered list written so far.
+    ordered_lists: Vec<(u32, usize)>,
     media: Media,
     /// Pictures written, for unique drawing ids.
     drawings: usize,
@@ -128,6 +132,9 @@ impl W {
         }
         if f.italic {
             props.push_str("<w:i/>");
+        }
+        if f.strike {
+            props.push_str("<w:strike/>");
         }
         let rpr = if props.is_empty() {
             String::new()
@@ -158,6 +165,7 @@ impl W {
                 Inline::Text(t) => self.run(t, f),
                 Inline::Strong(c) => self.inlines(c, Fmt { bold: true, ..f }),
                 Inline::Emph(c) => self.inlines(c, Fmt { italic: true, ..f }),
+                Inline::Strike(c) => self.inlines(c, Fmt { strike: true, ..f }),
                 Inline::Code(t) => self.run(t, Fmt { code: true, ..f }),
                 Inline::LineBreak => self.out.push_str("<w:r><w:br/></w:r>"),
                 Inline::Note(b) => {
@@ -206,7 +214,11 @@ impl W {
                     self.para(&format!("<w:pStyle w:val=\"Heading{n}\"/>{ind}"), i, Fmt::default());
                 }
                 Block::Paragraph(i) => self.para(&ind, i, Fmt::default()),
-                Block::List { ordered, items } => self.list(*ordered, items, indent),
+                Block::List {
+                    ordered,
+                    start,
+                    items,
+                } => self.list(ordered.then_some(*start), items, indent),
                 Block::CodeBlock(t) => {
                     let items = [Inline::Text(t.clone())];
                     self.para(&format!("<w:pStyle w:val=\"Code\"/>{ind}"), &items, Fmt::default());
@@ -272,11 +284,12 @@ impl W {
         }
     }
 
-    fn list(&mut self, ordered: bool, items: &[Vec<Block>], depth: usize) {
+    /// Writes a list; `start` is the first number when it is numbered.
+    fn list(&mut self, start: Option<u32>, items: &[Vec<Block>], depth: usize) {
         let ilvl = depth.min(8);
-        let num_id = if ordered {
-            self.ordered_lists += 1;
-            self.ordered_lists + 1
+        let num_id = if let Some(start) = start {
+            self.ordered_lists.push((start, ilvl));
+            self.ordered_lists.len() + 1
         } else {
             1
         };
@@ -293,7 +306,11 @@ impl W {
             }
             for b in rest {
                 match b {
-                    Block::List { ordered, items } => self.list(*ordered, items, depth + 1),
+                    Block::List {
+                        ordered,
+                        start,
+                        items,
+                    } => self.list(ordered.then_some(*start), items, depth + 1),
                     other => self.blocks(std::slice::from_ref(other), depth + 1),
                 }
             }
@@ -473,7 +490,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, WorkerError> {
     pkg.add("word/document.xml", &document)?;
     pkg.add("word/_rels/document.xml.rels", &rels)?;
     pkg.add("word/styles.xml", &styles())?;
-    pkg.add("word/numbering.xml", &numbering(w.ordered_lists))?;
+    pkg.add("word/numbering.xml", &numbering(&w.ordered_lists))?;
     if let Some(x) = &footnotes {
         pkg.add("word/footnotes.xml", x)?;
         pkg.add("word/settings.xml", SETTINGS)?;

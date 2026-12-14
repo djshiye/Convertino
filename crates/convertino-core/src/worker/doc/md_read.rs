@@ -91,7 +91,9 @@ fn convert(events: Vec<Event>, notes: &HashMap<String, Vec<Block>>, title: &str)
                 Tag::CodeBlock(_) => {
                     b.begin(Kind::CodeBlock);
                 }
-                Tag::List(start) => b.begin(Kind::List(start.is_some())),
+                Tag::List(start) => {
+                    b.begin(Kind::List(start.map(|n| u32::try_from(n).unwrap_or(1))));
+                }
                 Tag::Item => b.begin(Kind::Item),
                 Tag::Table(a) => {
                     b.begin(Kind::Table);
@@ -105,10 +107,11 @@ fn convert(events: Vec<Event>, notes: &HashMap<String, Vec<Block>>, title: &str)
                 Tag::TableCell => b.begin(Kind::Cell),
                 Tag::Emphasis => b.begin(Kind::Emph),
                 Tag::Strong => b.begin(Kind::Strong),
+                Tag::Strikethrough => b.begin(Kind::Strike),
                 Tag::Link { dest_url, .. } => b.begin(Kind::Link(dest_url.to_string())),
                 Tag::Image { .. } => alt = Some(String::new()),
-                // Strikethrough and the rest have no model of their own: the
-                // text inside is kept.
+                // The rest have no model of their own: the text inside is
+                // kept.
                 _ => {}
             },
             Event::End(
@@ -124,6 +127,7 @@ fn convert(events: Vec<Event>, notes: &HashMap<String, Vec<Block>>, title: &str)
                 | TagEnd::TableCell
                 | TagEnd::Emphasis
                 | TagEnd::Strong
+                | TagEnd::Strikethrough
                 | TagEnd::Link,
             ) => b.end(),
             Event::Text(t) => b.text(&t),
@@ -135,7 +139,7 @@ fn convert(events: Vec<Event>, notes: &HashMap<String, Vec<Block>>, title: &str)
                 None => b.text(&format!("[^{l}]")),
             },
             Event::Rule => b.rule(),
-            Event::TaskListMarker(done) => b.text(if done { "[x] " } else { "[ ] " }),
+            Event::TaskListMarker(done) => b.text(if done { "\u{2611} " } else { "\u{2610} " }),
             Event::Html(h) | Event::InlineHtml(h)
                 if h.trim().to_ascii_lowercase().starts_with("<br") =>
             {
