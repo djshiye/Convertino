@@ -53,6 +53,7 @@ fn inlines<'a>(items: &'a [Inline], cx: &mut Cx<'a>) -> String {
             Inline::Text(t) => s.push_str(&escape(t)),
             Inline::Strong(c) => wrap(&mut s, "**", &inlines(c, cx)),
             Inline::Emph(c) => wrap(&mut s, "*", &inlines(c, cx)),
+            Inline::Strike(c) => wrap(&mut s, "~~", &inlines(c, cx)),
             Inline::Code(t) => s.push_str(&code_span(t)),
             Inline::Link { text, url } => match safe_url(url) {
                 Some(u) => {
@@ -129,23 +130,39 @@ fn block<'a>(b: &'a Block, cx: &mut Cx<'a>) -> String {
             inlines(i, cx).replace("  \n", " ").replace('\n', " ")
         ),
         Block::Paragraph(i) => escape_line_start(inlines(i, cx)),
-        Block::List { ordered, items } => {
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => {
             let mut parts = Vec::new();
             for (n, item) in items.iter().enumerate() {
                 let mut body = String::new();
                 for (i, b) in item.iter().enumerate() {
                     if i > 0 {
-                        // A nested list sits right under its item's text.
-                        body.push_str(if matches!(b, Block::List { .. }) {
-                            "\n"
-                        } else {
-                            "\n\n"
-                        });
+                        // A nested list sits right under its item's text; one
+                        // numbered from past 1 cannot interrupt a paragraph.
+                        body.push_str(
+                            if matches!(b, Block::List { ordered: false, .. })
+                                || matches!(b, Block::List { start: 1, .. })
+                            {
+                                "\n"
+                            } else {
+                                "\n\n"
+                            },
+                        );
                     }
                     body.push_str(&block(b, cx));
                 }
+                // A checkbox glyph at the start of the text is a task item.
+                let body = match (item.first(), body.split_once(' ')) {
+                    (Some(Block::Paragraph(_)), Some(("\u{2610}", rest))) => format!("[ ] {rest}"),
+                    (Some(Block::Paragraph(_)), Some(("\u{2611}", rest))) => format!("[x] {rest}"),
+                    _ => body,
+                };
                 let marker = if *ordered {
-                    format!("{}. ", n + 1)
+                    let at = u32::try_from(n).unwrap_or(u32::MAX);
+                    format!("{}. ", start.saturating_add(at))
                 } else {
                     "- ".to_owned()
                 };

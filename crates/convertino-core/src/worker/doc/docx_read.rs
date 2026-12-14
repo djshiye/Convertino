@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use super::builder::{Builder, Kind};
 use super::docx_parts::{
-    Draw, Rels, break_styles, heading_level, numbering, part_name, relationships, styles,
+    Draw, NumLevel, Rels, break_styles, heading_level, numbering, part_name, relationships, styles,
 };
+use super::docx_run::{MONO_FONTS, Piece, Run, code_style, note_key};
 use super::model::{Align, Block, Document, MAX_PICTURE_BYTES, Picture, PictureData, PictureKind};
 use super::xml::{Elem, Ev, parse, part, part_bytes};
 use crate::protocol::WorkerError;
@@ -33,32 +34,6 @@ struct Para {
     broke: bool,
 }
 
-/// Run formatting.
-#[derive(Default)]
-struct Run {
-    bold: bool,
-    italic: bool,
-    mono: bool,
-    text: String,
-    pieces: Vec<Piece>,
-}
-
-enum Piece {
-    Text(String),
-    Break,
-    PageBreak,
-    Note(Vec<Block>),
-}
-
-impl Run {
-    fn flush_text(&mut self) {
-        if !self.text.is_empty() {
-            self.pieces
-                .push(Piece::Text(std::mem::take(&mut self.text)));
-        }
-    }
-}
-
 struct Reader<'a> {
     b: Builder,
     zip: zip::ZipArchive<Cursor<&'a [u8]>>,
@@ -67,11 +42,11 @@ struct Reader<'a> {
     draw: Option<Draw>,
     styles: HashMap<String, u8>,
     break_styles: HashSet<String>,
-    numbering: HashMap<(String, u8), bool>,
+    numbering: HashMap<(String, u8), NumLevel>,
     rels: Rels,
     paras: Vec<Para>,
-    /// Open list levels: whether each is numbered.
-    lists: Vec<bool>,
+    /// Open list levels: whether each is numbered, and its number id.
+    lists: Vec<(bool, String)>,
     run: Option<Run>,
     link: usize,
     skip: usize,
@@ -84,31 +59,12 @@ struct Reader<'a> {
     note: Option<(String, Builder)>,
 }
 
-/// Run styles that mean code.
-fn code_style(style: &str) -> bool {
-    let key = style.to_ascii_lowercase().replace([' ', '-', '_'], "");
-    matches!(
-        key.as_str(),
-        "verbatimchar" | "code" | "htmlcode" | "sourcecode" | "htmltypewriter" | "codechar"
-    )
+/// What a number id means at a list level: numbered or not, and the first
+/// number.
+fn num_level(map: &HashMap<(String, u8), NumLevel>, id: &str, level: usize) -> NumLevel {
+    let key = (id.to_owned(), level.min(8) as u8);
+    map.get(&key).copied().unwrap_or((false, 1))
 }
-
-/// Key of a footnote or endnote element or reference.
-fn note_key(e: &Elem) -> String {
-    let kind = if e.name.starts_with('f') { 'f' } else { 'e' };
-    format!("{kind}:{}", e.attr("id").unwrap_or_default())
-}
-
-/// Fonts that mean code (by lower-case fragment of the name).
-const MONO_FONTS: &[&str] = &[
-    "courier",
-    "consolas",
-    "mono",
-    "menlo",
-    "monaco",
-    "source code",
-    "lucida console",
-];
 
 impl Reader<'_> {
     fn close_lists(&mut self, keep: usize) {
@@ -138,14 +94,15 @@ impl Reader<'_> {
         }
         if let (Some((id, lvl)), None, false) = (num, heading, in_cell) {
             let lvl = usize::from(lvl.min(8));
-            let ordered = self
-                .numbering
-                .get(&(id, lvl as u8))
-                .copied()
-                .unwrap_or(false);
+            let (ordered, _) = num_level(&self.numbering, &id, lvl);
             self.close_lists(lvl + 1);
             if self.lists.len() == lvl + 1 {
-                if self.lists.get(lvl) == Some(&ordered) {
+                // A numbered list under another number id is a new list.
+                let same = self
+                    .lists
+                    .get(lvl)
+                    .is_some_and(|(o, n)| *o == ordered && (!ordered || *n == id));
+                if same {
                     self.b.end();
                     self.b.begin(Kind::Item);
                 } else {
@@ -153,9 +110,10 @@ impl Reader<'_> {
                 }
             }
             while self.lists.len() < lvl + 1 {
-                self.b.begin(Kind::List(ordered));
+                let (ord, start) = num_level(&self.numbering, &id, self.lists.len());
+                self.b.begin(Kind::List(ord.then_some(start)));
                 self.b.begin(Kind::Item);
-                self.lists.push(ordered);
+                self.lists.push((ord, id.clone()));
             }
             self.b.begin(Kind::Paragraph);
         } else {
@@ -186,7 +144,7 @@ impl Reader<'_> {
             return;
         }
         let mut inside = false;
-        let fmt = (run.bold, run.italic);
+        let fmt = (run.bold, run.italic, run.strike);
         for p in run.pieces {
             if matches!(p, Piece::PageBreak) {
                 if inside {
@@ -204,6 +162,9 @@ impl Reader<'_> {
                 if run.italic {
                     self.b.begin(Kind::Emph);
                 }
+                if run.strike {
+                    self.b.begin(Kind::Strike);
+                }
                 inside = true;
             }
             match p {
@@ -219,7 +180,10 @@ impl Reader<'_> {
         }
     }
 
-    fn end_format(&mut self, (bold, italic): (bool, bool)) {
+    fn end_format(&mut self, (bold, italic, strike): (bool, bool, bool)) {
+        if strike {
+            self.b.end();
+        }
         if italic {
             self.b.end();
         }
@@ -291,12 +255,16 @@ impl Reader<'_> {
             return;
         }
         // Text before the picture in the same run comes first.
-        let fmt = self.run.as_ref().map(|r| (r.bold, r.italic, r.mono));
+        let fmt = self
+            .run
+            .as_ref()
+            .map(|r| (r.bold, r.italic, r.strike, r.mono));
         self.end_run();
-        if let Some((bold, italic, mono)) = fmt {
+        if let Some((bold, italic, strike, mono)) = fmt {
             self.run = Some(Run {
                 bold,
                 italic,
+                strike,
                 mono,
                 ..Run::default()
             });
@@ -460,6 +428,11 @@ impl Reader<'_> {
                     r.italic = on();
                 }
             }
+            "strike" | "dstrike" => {
+                if let Some(r) = self.run.as_mut() {
+                    r.strike = on();
+                }
+            }
             "rFonts" => {
                 let f = e.attr("ascii").unwrap_or_default().to_ascii_lowercase();
                 if let Some(r) = self.run.as_mut() {
@@ -575,6 +548,6 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
     parse(&main, |ev| r.event(ev))?;
     r.close_lists(0);
     let mut doc = r.b.finish(title);
-    doc.blocks = super::builder::merge_runs(doc.blocks, 0);
+    doc.blocks = super::merge::merge_runs(doc.blocks, 0);
     Ok(doc)
 }

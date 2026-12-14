@@ -20,6 +20,8 @@ mod tests;
 #[cfg(test)]
 mod tests_span;
 #[cfg(test)]
+mod tests_text;
+#[cfg(test)]
 pub(crate) use tests::assert_text_extracts;
 
 use std::collections::BTreeSet;
@@ -40,7 +42,7 @@ fn chars_inline(items: &[Inline], out: &mut BTreeSet<char>) {
     for i in items {
         match i {
             Inline::Text(t) | Inline::Code(t) => out.extend(t.chars()),
-            Inline::Strong(c) | Inline::Emph(c) => chars_inline(c, out),
+            Inline::Strong(c) | Inline::Emph(c) | Inline::Strike(c) => chars_inline(c, out),
             Inline::Link { text, .. } => chars_inline(text, out),
             Inline::Note(b) => chars_blocks(b, out),
             Inline::LineBreak => {}
@@ -85,6 +87,7 @@ pub fn render_with(doc: &Document, dirs: &[&str]) -> Result<Vec<u8>, WorkerError
         let title = vec![Inline::Text("Notes".to_owned())];
         let list = Block::List {
             ordered: true,
+            start: 1,
             items: notes,
         };
         lay.blocks(&[Block::Heading(2, title), list], ctx, 0);

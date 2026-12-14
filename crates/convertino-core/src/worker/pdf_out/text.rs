@@ -19,6 +19,8 @@ pub struct Span {
     pub mono: bool,
     /// Raised and small, like a footnote marker.
     pub sup: bool,
+    /// Struck through.
+    pub strike: bool,
     /// Index of the link target, or [`NO_LINK`].
     pub link: u32,
 }
@@ -33,6 +35,8 @@ pub struct Glyph {
     pub dy: f32,
     pub size: f32,
     pub link: u32,
+    /// Drawn with a line through it.
+    pub strike: bool,
     /// The text this glyph stands for (up to three characters, then NUL).
     pub chars: [char; 3],
     /// A line may end before this glyph.
@@ -163,6 +167,7 @@ impl<'a> Shaper<'a> {
                     dy: 0.0,
                     size,
                     link: span.link,
+                    strike: false,
                     chars: ['\n', '\0', '\0'],
                     brk: false,
                     space: false,
@@ -230,6 +235,7 @@ impl<'a> Shaper<'a> {
                 dy: pos.y_offset as f32 * scale + rise,
                 size,
                 link: span.link,
+                strike: span.strike,
                 chars: chars_of(para.text.get(start..a + next).unwrap_or_default()),
                 brk: new_cluster && opps.binary_search(&start).is_ok(),
                 space: ch.is_some_and(|c| c == ' ' || c == '\u{a0}' || c == '\u{3000}'),

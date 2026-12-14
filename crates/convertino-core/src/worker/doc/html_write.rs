@@ -31,6 +31,7 @@ fn inlines<'a>(items: &'a [Inline], out: &mut String, cx: &mut Notes<'a>) {
             Inline::Text(t) => out.push_str(&xml_escape(t)),
             Inline::Strong(c) => tag(out, "strong", c, cx),
             Inline::Emph(c) => tag(out, "em", c, cx),
+            Inline::Strike(c) => tag(out, "s", c, cx),
             Inline::Code(t) => {
                 out.push_str("<code>");
                 out.push_str(&xml_escape(t));
@@ -76,9 +77,17 @@ fn blocks<'a>(bs: &'a [Block], out: &mut String, cx: &mut Notes<'a>) {
                 inlines(i, out, cx);
                 out.push_str("</p>\n");
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
                 let t = if *ordered { "ol" } else { "ul" };
-                out.push_str(&format!("<{t}>\n"));
+                if *ordered && *start != 1 {
+                    out.push_str(&format!("<ol start=\"{start}\">\n"));
+                } else {
+                    out.push_str(&format!("<{t}>\n"));
+                }
                 for item in items {
                     out.push_str("<li>");
                     blocks(item, out, cx);

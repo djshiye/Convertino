@@ -30,6 +30,7 @@ struct Look {
     italic: bool,
     mono: bool,
     sup: bool,
+    strike: bool,
     link: Option<u32>,
 }
 
@@ -90,6 +91,7 @@ fn walk(
                     italic: l.italic,
                     mono: l.mono,
                     sup: l.sup,
+                    strike: l.strike,
                     link: l.link.unwrap_or(NO_LINK),
                 });
             }
@@ -117,6 +119,17 @@ fn walk(
                 c,
                 Look {
                     italic: true,
+                    ..look
+                },
+                links,
+                notes.as_deref_mut(),
+                out,
+                depth + 1,
+            ),
+            Inline::Strike(c) => walk(
+                c,
+                Look {
+                    strike: true,
                     ..look
                 },
                 links,
@@ -322,7 +335,11 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 self.gap(6.0);
             }
             Block::Image(p) => self.picture_block(p, ctx),
-            Block::List { ordered, items } => self.list(*ordered, items, ctx, depth),
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => self.list((*ordered).then_some(*start), items, ctx, depth),
             Block::Quote(inner) => {
                 self.flush_gap();
                 self.decors.push(Decor {
@@ -373,8 +390,12 @@ impl<'s, 'f> Layouter<'s, 'f> {
         }
     }
 
-    fn list(&mut self, ordered: bool, items: &[Vec<Block>], ctx: Ctx, depth: usize) {
-        let digits = items.len().to_string().len();
+    /// Lays out a list; `first` is the first number when it is numbered.
+    fn list(&mut self, first: Option<u32>, items: &[Vec<Block>], ctx: Ctx, depth: usize) {
+        let ordered = first.is_some();
+        let first = first.unwrap_or(1);
+        let last = first.saturating_add(u32::try_from(items.len()).unwrap_or(u32::MAX));
+        let digits = last.to_string().len();
         let indent = if ordered {
             LIST_INDENT.max(8.0 + 6.0 * (digits as f32 + 1.0))
         } else {
@@ -386,7 +407,10 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 return;
             }
             let text = if ordered {
-                format!("{}.", n + 1)
+                format!(
+                    "{}.",
+                    first.saturating_add(u32::try_from(n).unwrap_or(u32::MAX))
+                )
             } else {
                 ["\u{2022}", "\u{25e6}", "\u{25aa}"]
                     .get(depth % 3)
@@ -400,6 +424,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 italic: false,
                 mono: false,
                 sup: false,
+                strike: false,
                 link: NO_LINK,
             }];
             let m = self.shaper.shape(&spans, BODY);
@@ -426,6 +451,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
             italic: false,
             mono: true,
             sup: false,
+            strike: false,
             link: NO_LINK,
         }];
         let para = self.shaper.shape(&spans, CODE);
@@ -555,6 +581,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 italic: false,
                 mono: false,
                 sup: false,
+                strike: false,
                 link: NO_LINK,
             }];
             let para = self.shaper.shape(&spans, 9.0);

@@ -52,37 +52,64 @@ pub(super) fn break_styles(xml: &str) -> Result<HashSet<String>, WorkerError> {
     Ok(set)
 }
 
-/// Whether each numbering id is a numbered (not bulleted) list at a level.
-pub(super) fn numbering(xml: &str) -> Result<HashMap<(String, u8), bool>, WorkerError> {
-    let mut abstract_fmt: HashMap<(String, u8), bool> = HashMap::new();
+/// What a numbering id means at one level: whether it is numbered (not
+/// bulleted) and the number it starts at.
+pub(super) type NumLevel = (bool, u32);
+
+/// Each numbering id's kind and first number at every level. A number
+/// instance may override the first number of the abstract list it uses.
+pub(super) fn numbering(xml: &str) -> Result<HashMap<(String, u8), NumLevel>, WorkerError> {
+    let mut abstract_fmt: HashMap<(String, u8), NumLevel> = HashMap::new();
     let mut num_to_abs: HashMap<String, String> = HashMap::new();
+    let mut overrides: HashMap<(String, u8), u32> = HashMap::new();
     let (mut abs, mut lvl, mut num) = (None::<String>, 0u8, None::<String>);
-    parse(xml, |ev| {
-        if let Ev::Start(e) = ev {
-            match e.name.as_str() {
-                "abstractNum" => abs = e.attr("abstractNumId").map(str::to_owned),
-                "lvl" => lvl = e.attr("ilvl").and_then(|v| v.parse().ok()).unwrap_or(0),
-                "numFmt" => {
-                    if let Some(a) = &abs {
-                        let ordered = e.attr("val").is_some_and(|v| v != "bullet" && v != "none");
-                        abstract_fmt.insert((a.clone(), lvl), ordered);
-                    }
-                }
-                "num" => num = e.attr("numId").map(str::to_owned),
-                "abstractNumId" if num.is_some() => {
-                    if let (Some(n), Some(v)) = (&num, e.attr("val")) {
-                        num_to_abs.insert(n.clone(), v.to_owned());
-                    }
-                }
-                _ => {}
+    let mut over_lvl = None::<u8>;
+    parse(xml, |ev| match ev {
+        Ev::End(name) if name == "abstractNum" => abs = None,
+        Ev::End(name) if name == "num" => num = None,
+        Ev::End(name) if name == "lvlOverride" => over_lvl = None,
+        Ev::Start(e) => match e.name.as_str() {
+            "abstractNum" => abs = e.attr("abstractNumId").map(str::to_owned),
+            "lvl" if abs.is_some() => {
+                lvl = e.attr("ilvl").and_then(|v| v.parse().ok()).unwrap_or(0);
             }
-        }
+            "start" => {
+                if let (Some(a), Some(v)) = (&abs, e.attr("val").and_then(|v| v.parse().ok())) {
+                    abstract_fmt.entry((a.clone(), lvl)).or_insert((false, 1)).1 = v;
+                }
+            }
+            "numFmt" => {
+                if let Some(a) = &abs {
+                    let ordered = e.attr("val").is_some_and(|v| v != "bullet" && v != "none");
+                    abstract_fmt.entry((a.clone(), lvl)).or_insert((false, 1)).0 = ordered;
+                }
+            }
+            "num" => num = e.attr("numId").map(str::to_owned),
+            "lvlOverride" if num.is_some() => {
+                over_lvl = e.attr("ilvl").and_then(|v| v.parse().ok());
+            }
+            "startOverride" => {
+                if let (Some(n), Some(l), Some(v)) =
+                    (&num, over_lvl, e.attr("val").and_then(|v| v.parse().ok()))
+                {
+                    overrides.insert((n.clone(), l), v);
+                }
+            }
+            "abstractNumId" if num.is_some() => {
+                if let (Some(n), Some(v)) = (&num, e.attr("val")) {
+                    num_to_abs.insert(n.clone(), v.to_owned());
+                }
+            }
+            _ => {}
+        },
+        _ => {}
     })?;
     let mut out = HashMap::new();
     for (n, a) in num_to_abs {
         for l in 0..9u8 {
-            if let Some(o) = abstract_fmt.get(&(a.clone(), l)) {
-                out.insert((n.clone(), l), *o);
+            if let Some((o, st)) = abstract_fmt.get(&(a.clone(), l)) {
+                let st = overrides.get(&(n.clone(), l)).copied().unwrap_or(*st);
+                out.insert((n.clone(), l), (*o, st));
             }
         }
     }

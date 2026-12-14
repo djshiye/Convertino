@@ -17,6 +17,7 @@ use crate::protocol::WorkerError;
 struct Look {
     bold: bool,
     italic: bool,
+    strike: bool,
     mono: bool,
 }
 
@@ -299,10 +300,13 @@ impl Reader<'_> {
                     .unwrap_or(false);
                 self.lists.push(style);
                 self.b.break_flow();
-                self.b.begin(Kind::List(ordered));
+                self.b.begin(Kind::List(ordered.then_some(1)));
                 self.open.push("list");
             }
             "list-item" | "list-header" => {
+                if let Some(n) = e.attr("start-value").and_then(|v| v.trim().parse().ok()) {
+                    self.b.list_start(n);
+                }
                 self.b.begin(Kind::Item);
                 self.open.push("item");
             }
@@ -351,6 +355,10 @@ impl Reader<'_> {
                 }
                 if look.italic {
                     self.b.begin(Kind::Emph);
+                    n += 1;
+                }
+                if look.strike {
+                    self.b.begin(Kind::Strike);
                     n += 1;
                 }
                 self.inline.push(n);
@@ -420,6 +428,18 @@ impl Reader<'_> {
                     let l = self.looks.entry(n).or_default();
                     l.bold |= matches!(e.attr("font-weight"), Some("bold" | "700" | "800" | "900"));
                     l.italic |= matches!(e.attr("font-style"), Some("italic" | "oblique"));
+                    l.strike |= matches!(
+                        e.attr("text-line-through-style"),
+                        Some(
+                            "solid"
+                                | "dash"
+                                | "dotted"
+                                | "dot-dash"
+                                | "dot-dot-dash"
+                                | "wave"
+                                | "long-dash"
+                        )
+                    );
                     l.mono |= ["font-name", "font-family"]
                         .iter()
                         .filter_map(|k| e.attr(k))
@@ -515,6 +535,6 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
     }
     parse(&content, |ev| r.event(ev))?;
     let mut doc = r.b.finish(title);
-    doc.blocks = super::builder::merge_runs(doc.blocks, 0);
+    doc.blocks = super::merge::merge_runs(doc.blocks, 0);
     Ok(doc)
 }
