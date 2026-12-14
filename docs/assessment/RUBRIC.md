@@ -153,7 +153,14 @@ Deductions:
 ## 7. Performance (8%)
 
 Budgets (measured on the assessor's machine, release build):
-- Shortcut to menu visible: ≤ 150 ms (warm), ≤ 400 ms (cold).
+- Shortcut to menu visible, warm, GNOME animations on: first visible frame
+  ≤ 250 ms p95 from the chord's final key, with Convertino's own share
+  ≤ 10 ms from portal `Activated` to map and ≤ 1 frame from GNOME's first
+  pointer position to the first visible frame. GNOME Shell's window-open zoom
+  is excluded, because Mutter withholds the pointer position from every app
+  until it ends (Dino's decision, 2026-12-14; see design spec section 12).
+- Shortcut to menu visible, warm, animations off: ≤ 150 ms p95.
+- Cold open: ≤ 400 ms.
 - Idle memory of a resident daemon, if any: ≤ 30 MB RSS, 0% CPU.
 - UI never blocks: conversions run off the main thread.
 - Image conversion of a 12 MP JPEG to PNG: ≤ 1.5 s.
