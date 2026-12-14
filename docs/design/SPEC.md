@@ -76,7 +76,7 @@ the first-run text, so they can never disagree.
 
 1. User starts dragging `holiday.heic` in Files.
 2. Still holding it, the user presses **Super+Alt+C**. The ring maps on top,
-   centred on the pointer, in ≤ 150 ms warm (mockup 09). Because the drag is
+   centred on the pointer, within the warm-open budget in section 12 (mockup 09). Because the drag is
    already over the new surface, it opens straight into **Drag over**. The
    file's type is read during the hover, so the ring shows the file's
    **target** wedges at once, and the hub is accent-tinted and says "Release
@@ -812,7 +812,8 @@ The source file is opened read-only and never written. Multi-file outputs
 
 | Budget | Target |
 |---|---|
-| Shortcut to ring visible, warm | ≤ 150 ms (hard limit); aim for ≤ 100 ms |
+| Shortcut to ring visible, warm, GNOME animations on | First visible frame ≤ 250 ms p95 after the chord's final key. Convertino's own share: ≤ 10 ms from `Activated` to map, and ≤ 1 frame from GNOME's first pointer position to the first visible frame. GNOME Shell's window-open zoom is excluded (see below). |
+| Shortcut to ring visible, warm, animations off | ≤ 150 ms p95 after the chord's final key; aim for ≤ 100 ms |
 | Shortcut to ring visible, cold | ≤ 400 ms |
 | Drop or paste to wedges shown | ≤ 100 ms (type sniffing reads ≤ 64 KB) |
 | Resident process when idle | ≤ 30 MB RSS, 0% CPU, no timers |
@@ -826,6 +827,21 @@ The source file is opened read-only and never written. Multi-file outputs
 | 10,000-row CSV → XLSX | ≤ 1 s |
 | Preview of a 12 MP JPEG (drop to cross-fade start) | ≤ 300 ms |
 | Frame time while animating | ≤ 16 ms at 60 Hz |
+
+**Why the warm open has two budgets.** On GNOME 51 with animations on,
+GNOME Shell plays a 150 ms zoom on every newly mapped window. Mutter does not
+send any app the position of a still pointer until that zoom ends: a median
+of 190 ms after the final key, 208 ms worst case, over 20 runs. That matches
+gnome-shell and mutter 51.0 source, and no client-side request moved it
+earlier. Showing the ring before then would put it in the wrong place and
+then jump, which section 5.7 and S8 forbid. Keeping the window mapped while
+closed would show it in Alt+Tab and the overview. So the ring appears on the
+first frame after GNOME reveals the pointer, and the budget limits only the
+time Convertino owns. Measured: p50 227 ms, p95 240 ms to the first visible
+frame on a 60 fps recording, one scale curve, 0 px drift. Evidence is in the
+build round 6b review files (`reviews/round6b/`, `g51-open-timeline.txt`).
+Re-measure on each new GNOME release; if Shell stops withholding the pointer,
+the 150 ms budget applies with animations on too.
 
 Times are measured on the assessor's machine, release build, from the click
 on the wedge to the success state, with the file on local SSD.
@@ -858,8 +874,11 @@ Each line is a pass/fail check.
 1. Ring appears under the pointer, focused and on top of every other window,
    on GNOME 48/49/50 Wayland, fully inside the work area near every screen
    edge and on a second monitor. It never shows "Convertino is ready".
-2. Shortcut → visible ≤ 150 ms warm, ≤ 400 ms cold (measured from portal
-   `Activated` to first frame, 20 runs, p95).
+2. Warm open, 20 runs, p95, timed from the chord's final key to the first
+   visible frame on a 60 fps recording: ≤ 250 ms with animations on, with
+   ≤ 10 ms from `Activated` to map and ≤ 1 frame from the first pointer
+   position to the first visible frame (logged with `CONVERTINO_TIMING`);
+   ≤ 150 ms with animations off. Cold open ≤ 400 ms.
 3. E1: with a maximised Files window, start a drag, press the shortcut, and
    the ring opens above Files in Drag over; release converts.
 4. E2: copy a file in Files, press the shortcut, Ctrl+V, then a number key
