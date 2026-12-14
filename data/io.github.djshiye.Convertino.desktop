@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Convertino
+GenericName=File Converter
+Comment=Convert images, audio, video, documents and sheets in one move
+Exec=convertino %F
+Icon=io.github.djshiye.Convertino
+Terminal=false
+Categories=Utility;GTK;GNOME;
+Keywords=convert;converter;format;image;video;audio;pdf;docx;markdown;csv;excel;
+StartupNotify=true
+DBusActivatable=false
+SingleMainWindow=true
+MimeType=image/png;image/jpeg;image/webp;image/avif;image/heic;image/heif;image/gif;image/bmp;image/tiff;image/vnd.microsoft.icon;image/svg+xml;audio/mpeg;audio/mp4;audio/x-m4a;audio/ogg;audio/opus;audio/flac;audio/x-flac;audio/wav;audio/x-wav;video/mp4;video/webm;video/x-matroska;video/quicktime;video/x-msvideo;application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;text/markdown;text/x-markdown;text/html;text/plain;text/csv;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.oasis.opendocument.spreadsheet;
