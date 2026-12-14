@@ -1,6 +1,6 @@
 //! The document model as GitHub-flavoured Markdown.
 
-use super::model::{Align, Block, Document, Inline, Inlines, Picture, safe_url};
+use super::model::{Align, Block, Document, Inline, Picture, safe_url};
 use super::picture::Media;
 
 /// Escapes text so Markdown shows it as written.
@@ -86,7 +86,7 @@ fn wrap(out: &mut String, mark: &str, inner: &str) {
     out.push_str(&format!("{lead}{mark}{core}{mark}{trail}"));
 }
 
-fn cell<'a>(c: &'a Inlines, cx: &mut Cx<'a>) -> String {
+fn cell<'a>(c: &'a [Inline], cx: &mut Cx<'a>) -> String {
     inlines(c, cx).replace("  \n", "<br>").replace('\n', " ")
 }
 
@@ -175,12 +175,14 @@ fn block<'a>(b: &'a Block, cx: &mut Cx<'a>) -> String {
             ..
         } => {
             let width = super::model::table_width(header, rows).max(1);
-            let mut line = |r: &'a [Inlines]| {
-                let mut cells: Vec<String> = r.iter().map(|c| cell(c, cx)).collect();
+            let mut line = |r: Vec<&'a [Inline]>| {
+                let mut cells: Vec<String> = r.into_iter().map(|c| cell(c, cx)).collect();
                 cells.resize(width, String::new());
                 format!("| {} |", cells.join(" | "))
             };
-            let mut out = vec![line(header)];
+            // A header row is bold already; bold around a whole header
+            // cell (DOCX and ODT mark it so) would only add asterisks.
+            let mut out = vec![line(header.iter().map(|c| unbold(c)).collect())];
             let rule: Vec<&str> = (0..width)
                 .map(|c| match align.get(c) {
                     Some(Align::Left) => " :--- ",
@@ -190,13 +192,24 @@ fn block<'a>(b: &'a Block, cx: &mut Cx<'a>) -> String {
                 })
                 .collect();
             out.push(format!("|{}|", rule.join("|")));
-            out.extend(rows.iter().map(|r| line(r)));
+            out.extend(
+                rows.iter()
+                    .map(|r| line(r.iter().map(Vec::as_slice).collect())),
+            );
             out.join("\n")
         }
         Block::Rule => "---".to_owned(),
         // Markdown has no page breaks; nothing is written.
         Block::PageBreak => String::new(),
         Block::Image(p) => image(p, cx),
+    }
+}
+
+/// The cell without a bold that wraps all of it.
+fn unbold(c: &[Inline]) -> &[Inline] {
+    match c {
+        [Inline::Strong(inner)] => inner,
+        _ => c,
     }
 }
 
