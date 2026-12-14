@@ -252,6 +252,16 @@ pub fn saved_in(folder: &Path, downloads: Option<&Path>) -> String {
     }
 }
 
+/// The hub's tooltip: the full name of the one loaded file while its
+/// formats are shown (a long name is cut short in the hub), and none in
+/// every other state, so no earlier file's name lingers.
+pub fn hub_tooltip(phase: &Phase, files: &[Loaded]) -> Option<String> {
+    match (phase, files) {
+        (Phase::Menu, [one]) => Some(file_name(&one.path)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +372,25 @@ mod tests {
             saved_in(Path::new("/home/u/Projects"), Some(dl)),
             "Saved in Projects"
         );
+    }
+
+    #[test]
+    fn hub_tooltip_shows_only_the_loaded_file() {
+        let one = vec![Loaded {
+            path: PathBuf::from("/tmp/holiday.png"),
+            format: Format::Png,
+            size: 1,
+        }];
+        assert_eq!(
+            hub_tooltip(&Phase::Menu, &one).as_deref(),
+            Some("holiday.png")
+        );
+        // Idle and drag over keep no earlier file's name (round 7).
+        for p in [Phase::Idle, Phase::DragOver, Phase::Success, Phase::Error] {
+            assert_eq!(hub_tooltip(&p, &one), None, "{p:?}");
+        }
+        let two = vec![one[0].clone(), one[0].clone()];
+        assert_eq!(hub_tooltip(&Phase::Menu, &two), None);
+        assert_eq!(hub_tooltip(&Phase::Menu, &[]), None);
     }
 }
