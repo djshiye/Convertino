@@ -84,20 +84,12 @@ jobs:
           python3 -I build-aux/lint-check.py lint-repo.json
 
       - name: Convert through the built Flatpak
-        # Runs the app's own capability checks inside the installed Flatpak,
-        # so every check converts a real sample with the Flatpak's FFmpeg,
-        # libheif and document code. A missing FFmpeg part fails here.
+        # Runs every capability check the app has inside the installed
+        # Flatpak. Each converts a real embedded sample with the Flatpak's
+        # own FFmpeg, libheif and document code, so a missing FFmpeg part
+        # fails here. The worker lists the checks itself, so a new target
+        # is covered without touching this file.
         run: |
           flatpak remote-add --no-gpg-verify --if-not-exists local-build repo
           flatpak install -y --noninteractive local-build io.github.djshiye.Convertino
-          failed=""
-          for c in document heic-decode avif-decode \
-              encode-mp4 encode-webm encode-mkv encode-mov encode-gif \
-              encode-mp3 encode-m4a encode-opus encode-flac encode-wav; do
-            if flatpak run --command=/app/libexec/convertino-worker io.github.djshiye.Convertino probe "$c" > probe.log 2>&1; then
-              echo "ok    $c"
-            else
-              echo "FAIL  $c"; cat probe.log; failed="$failed $c"
-            fi
-          done
-          test -z "$failed"
+          flatpak run --command=/app/libexec/convertino-worker io.github.djshiye.Convertino probe all
