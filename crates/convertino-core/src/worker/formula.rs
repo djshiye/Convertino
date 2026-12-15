@@ -17,11 +17,13 @@ const MAX_DEPTH: usize = 64;
 /// Last row and column a sheet can have (row 1,048,576, column XFD).
 const LAST_ROW: u32 = 1_048_575;
 const LAST_COL: u32 = 16_383;
-/// A last-resort guard: most column reads and cell look-ups all ranges of
-/// a sheet may make together. Each costs microseconds and real sheets need
-/// a few per formula, so this is never reached by them; past it, formulas
-/// show as text.
-const MAX_VISITS: u64 = 50_000_000;
+/// Last-resort guards: most column reads and cell look-ups the ranges of one
+/// formula (with the cells it needs worked out) may make, and all formulas
+/// of a sheet together. Each costs nanoseconds and real sheets need a few
+/// per formula. Past them a formula shows as text; one heavy formula never
+/// uses up the rest of the sheet's share, so cheap formulas still work out.
+const MAX_FORMULA_VISITS: u64 = 5_000_000;
+const MAX_VISITS: u64 = 400_000_000;
 
 /// A cell position: zero-based row and column.
 pub type Pos = (u32, u32);
@@ -48,7 +50,10 @@ pub fn evaluate_all(sheet: &Sheet<'_>) -> HashMap<Pos, f64> {
         busy: Vec::new(),
         cut: false,
         visits: 0,
+        formula_visits: 0,
         conds: HashMap::new(),
+        trees: HashMap::new(),
+        no_tree: HashSet::new(),
     };
     // Top to bottom, so a chain that refers upwards (a running balance)
     // resolves one link at a time; then bottom to top for chains that
@@ -57,6 +62,7 @@ pub fn evaluate_all(sheet: &Sheet<'_>) -> HashMap<Pos, f64> {
     order.sort_unstable();
     order.truncate(MAX_FORMULAS);
     for pos in order.iter().chain(order.iter().rev()) {
+        ev.formula_visits = 0;
         let _ = ev.cell(*pos);
     }
     ev.done
@@ -88,9 +94,78 @@ struct Eval<'s, 'a> {
     cut: bool,
     /// Column reads and cell look-ups by ranges so far (see [`MAX_VISITS`]).
     visits: u64,
+    /// The same, for the formula being worked out from the top.
+    formula_visits: u64,
     /// Sorted indexes for SUMIF and friends, by the range's first and last
     /// column and where the sum range sits from its top left.
     conds: HashMap<SpanKey, Vec<SpanIndex>>,
+    /// Trees over whole column spans, once all their cells are known.
+    trees: HashMap<SpanKey, RowTree>,
+    /// Spans too big for a tree, or whose sum cells weren't known.
+    no_tree: HashSet<SpanKey>,
+}
+
+/// Most cells one [`RowTree`] holds: it keeps each about 20 times.
+const MAX_TREE_CELLS: usize = 300_000;
+
+/// Sorted indexes over every run of rows of a column span, one per node of
+/// a segment tree, so a SUMIF over any rows is answered from a logarithmic
+/// number of them, however the ranges of a sheet move.
+struct RowTree {
+    rows: Vec<u32>,
+    size: usize,
+    nodes: Vec<CondIndex>,
+}
+
+impl RowTree {
+    fn new(mut cells: Vec<(u32, f64, Option<f64>)>) -> RowTree {
+        cells.sort_by_key(|c| c.0);
+        let size = cells.len().next_power_of_two();
+        let mut lists: Vec<Vec<(f64, Option<f64>)>> = vec![Vec::new(); 2 * size];
+        for (i, c) in cells.iter().enumerate() {
+            if let Some(l) = lists.get_mut(size + i) {
+                l.push((c.1, c.2));
+            }
+        }
+        for i in (1..size).rev() {
+            let mut both = lists.get(2 * i).cloned().unwrap_or_default();
+            both.extend(lists.get(2 * i + 1).cloned().unwrap_or_default());
+            if let Some(l) = lists.get_mut(i) {
+                *l = both;
+            }
+        }
+        RowTree {
+            rows: cells.iter().map(|c| c.0).collect(),
+            size,
+            nodes: lists.into_iter().map(CondIndex::new).collect(),
+        }
+    }
+
+    fn query(&self, r0: u32, r1: u32, cond: Cond) -> Option<(f64, usize)> {
+        let lo = self.rows.partition_point(|&r| r < r0) + self.size;
+        let hi = self.rows.partition_point(|&r| r <= r1) + self.size;
+        let (mut l, mut r) = (lo, hi);
+        let (mut sum, mut count) = (0.0, 0usize);
+        let mut take = |i: usize| -> Option<()> {
+            let (s, n) = self.nodes.get(i)?.query(cond)?;
+            sum += s;
+            count += n;
+            Some(())
+        };
+        while l < r {
+            if l % 2 == 1 {
+                take(l)?;
+                l += 1;
+            }
+            if r % 2 == 1 {
+                r -= 1;
+                take(r)?;
+            }
+            l /= 2;
+            r /= 2;
+        }
+        Some((sum, count))
+    }
 }
 
 /// A SUMIF range's first and last column, and where its sum range sits
@@ -458,6 +533,9 @@ impl Eval<'_, '_> {
         });
         let key = (tl.1, br.1, delta);
         let (r0, r1) = (tl.0, br.0);
+        if let Some(tree) = self.row_tree(key) {
+            return tree.query(r0, r1, cond);
+        }
         // The index of this span whose rows differ from these by the fewest
         // filled cells.
         let mut best: Option<(usize, usize)> = None;
@@ -523,6 +601,79 @@ impl Eval<'_, '_> {
         answer
     }
 
+    /// A tree answering any run of rows of this span, built once every
+    /// cell it needs is known (always so for columns of plain numbers).
+    /// Until then, and for spans too big for it, ranges use the nearby
+    /// indexes above.
+    fn row_tree(&mut self, key: SpanKey) -> Option<&RowTree> {
+        let (c0, c1, delta) = key;
+        if !self.trees.contains_key(&key) {
+            if self.no_tree.contains(&key)
+                || self
+                    .cols
+                    .range(c0..=c1)
+                    .any(|(_, col)| !col.unknown.is_empty())
+            {
+                return None;
+            }
+            let mut entries = Vec::new();
+            for (&c, col) in self.cols.range(c0..=c1) {
+                for (i, &r) in col.rows.iter().enumerate() {
+                    entries.push((r, c, col.value(i)?));
+                }
+            }
+            let mut cells = Vec::with_capacity(entries.len());
+            let mut ok = entries.len() <= MAX_TREE_CELLS;
+            for &(r, c, v) in &entries {
+                if !ok {
+                    break;
+                }
+                let add = match delta {
+                    None => Some(v),
+                    // Only values already known: working one out here could
+                    // run into the formula being worked out and look like
+                    // a cycle.
+                    Some(d) => match self.known((r, c), d) {
+                        Some(add) => add,
+                        None => {
+                            ok = false;
+                            continue;
+                        }
+                    },
+                };
+                cells.push((r, v, add));
+            }
+            if !ok {
+                self.no_tree.insert(key);
+                return None;
+            }
+            for _ in 0..cells.len() {
+                self.visit()?;
+            }
+            self.trees.insert(key, RowTree::new(cells));
+        }
+        self.trees.get(&key)
+    }
+
+    /// The value the cell `d` away from `pos` adds, if known without
+    /// working anything out.
+    fn known(&self, pos: Pos, d: (i64, i64)) -> Option<Option<f64>> {
+        let at = (
+            u32::try_from(i64::from(pos.0) + d.0).ok()?,
+            u32::try_from(i64::from(pos.1) + d.1).ok()?,
+        );
+        if self.sheet.logical.contains(&at) {
+            return Some(Some(0.0));
+        }
+        if let Some(v) = self.sheet.numbers.get(&at) {
+            return Some(Some(*v));
+        }
+        if self.sheet.formulas.contains_key(&at) {
+            return self.done.get(&at).copied();
+        }
+        Some(Some(0.0))
+    }
+
     /// How many filled cells rows `r0..=r1` of columns `c0..=c1` hold.
     fn filled_in(&self, r0: u32, r1: u32, c0: u32, c1: u32) -> usize {
         self.cols
@@ -573,7 +724,12 @@ impl Eval<'_, '_> {
 
     fn visit(&mut self) -> Option<()> {
         self.visits += 1;
-        (self.visits <= MAX_VISITS).then_some(())
+        self.formula_visits += 1;
+        let ok = self.visits <= MAX_VISITS && self.formula_visits <= MAX_FORMULA_VISITS;
+        // Cells cut short here are not final: another formula, with its
+        // own share, may still work them out.
+        self.cut |= !ok;
+        ok.then_some(())
     }
 }
 
@@ -1399,6 +1555,81 @@ mod tests {
             );
             let eq = (r..n).filter(|&x| b(x) == b(r)).count();
             assert_eq!(m.get(&(r, 3)).copied(), Some(eq as f64), "D{}", r + 1);
+        }
+    }
+
+    #[test]
+    fn conditions_over_unrelated_ranges_are_quick() {
+        // Cn = AVERAGEIF over a random range of B, averaging A, and
+        // Dn = COUNTIF over another random range: no two ranges are alike.
+        // One read budget for the whole sheet used to run out near row
+        // 2 000, leaving the rest of C and the cheap column E as text.
+        let n = 20_000u32;
+        let mut seed = 0x2545_f491_u64;
+        let mut next = |m: u32| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            u32::try_from((seed >> 33) % u64::from(m)).unwrap_or(0)
+        };
+        let mut numbers = HashMap::new();
+        let mut formulas = HashMap::new();
+        let mut spans = Vec::new();
+        for r in 0..n {
+            numbers.insert((r, 0), f64::from(r % 13));
+            numbers.insert((r, 1), f64::from(r % 1000));
+        }
+        for r in 0..n {
+            let (a, b) = (next(n), next(n));
+            let (lo, hi) = (a.min(b), a.max(b));
+            let (c, d) = (next(n), next(n));
+            let (lo2, hi2) = (c.min(d), c.max(d));
+            let k = next(1000);
+            spans.push((lo, hi, lo2, hi2, k));
+            formulas.insert(
+                (r, 2),
+                format!(
+                    "AVERAGEIF(B{}:B{}, \">{k}\", A{}:A{})",
+                    lo + 1,
+                    hi + 1,
+                    lo + 1,
+                    hi + 1
+                ),
+            );
+            formulas.insert(
+                (r, 3),
+                format!("COUNTIF(B{}:B{}, \"<{k}\")", lo2 + 1, hi2 + 1),
+            );
+            formulas.insert((r, 4), format!("A{}*2", r + 1));
+        }
+        let started = std::time::Instant::now();
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &HashSet::new(),
+        });
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        let b = |r: u32| r % 1000;
+        for r in [0u32, 1, 2_033, 2_034, 9_999, 19_999] {
+            let Some(&(lo, hi, lo2, hi2, k)) = spans.get(r as usize) else {
+                continue;
+            };
+            let hits: Vec<u32> = (lo..=hi).filter(|&x| b(x) > k).collect();
+            let want = (!hits.is_empty())
+                .then(|| hits.iter().map(|&x| f64::from(x % 13)).sum::<f64>() / hits.len() as f64);
+            let got = m.get(&(r, 2)).copied();
+            match want {
+                Some(w) => assert!(got.is_some_and(|g| (g - w).abs() < 1e-9), "C{}", r + 1),
+                None => assert_eq!(got, None, "C{}", r + 1),
+            }
+            let lt = (lo2..=hi2).filter(|&x| b(x) < k).count();
+            assert_eq!(m.get(&(r, 3)).copied(), Some(lt as f64), "D{}", r + 1);
+        }
+        for r in 0..n {
+            assert_eq!(
+                m.get(&(r, 4)).copied(),
+                Some(f64::from(r % 13 * 2)),
+                "E{}",
+                r + 1
+            );
         }
     }
 
