@@ -11,14 +11,7 @@ impl Ring {
         if paths.is_empty() {
             return;
         }
-        if self.is_busy() {
-            // The running conversion owns the loaded files until it ends.
-            self.0.toasts.add_toast(adw::Toast::new(
-                "Wait for this conversion to finish, then add more files",
-            ));
-            return;
-        }
-        if paths.len() > model::MAX_FILES {
+        if paths.len() > model::MAX_FILES && !self.is_busy() {
             self.show_error(
                 "Too many files".into(),
                 "Drop up to 100 files at a time.".into(),
@@ -27,10 +20,13 @@ impl Ring {
             return;
         }
         let started = Instant::now();
-        let epoch = {
-            let mut s = self.0.state.borrow_mut();
-            s.load_epoch += 1;
-            s.load_epoch
+        let busy = self.is_busy();
+        let Some(ticket) = self.0.state.borrow_mut().loads.begin(busy) else {
+            // The running conversion owns the loaded files until it ends.
+            self.0.toasts.add_toast(adw::Toast::new(
+                "Wait for this conversion to finish, then add more files",
+            ));
+            return;
         };
         let weak = self.weak();
         glib::spawn_future_local(async move {
@@ -50,7 +46,8 @@ impl Ring {
             };
             let r = Ring(i);
             // A newer load, or a conversion started meanwhile, wins.
-            if r.0.state.borrow().load_epoch != epoch || r.is_busy() {
+            let busy = r.is_busy();
+            if !r.0.state.borrow().loads.accepts(ticket, busy) {
                 return;
             }
             r.time_to_paint("drop to wedges", started);

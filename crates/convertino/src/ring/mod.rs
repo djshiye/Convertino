@@ -85,8 +85,8 @@ struct State {
     folder: Option<PathBuf>,
     /// Results of this run saved in Downloads instead of next to the original.
     moved: usize,
-    /// Bumped on every load, so a slow detection of earlier files is ignored.
-    load_epoch: u64,
+    /// Loads in flight: a slow detection of earlier files is ignored.
+    loads: model::Loads,
     last_announced: Option<(u32, Instant)>,
     error_details: String,
     /// "Copy a file in Files first" is showing on the hub.

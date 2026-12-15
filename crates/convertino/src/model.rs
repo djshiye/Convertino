@@ -318,6 +318,35 @@ pub fn holds_work(phase: &Phase) -> bool {
     )
 }
 
+/// Loads of dropped, pasted or opened files. Detection runs off the main
+/// thread, so loads can finish out of order: only the newest counts, and
+/// none while a conversion runs (it owns the loaded files until it ends).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Loads {
+    newest: u64,
+}
+
+/// One load in flight, from [`Loads::begin`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadTicket(u64);
+
+impl Loads {
+    /// Starts a load, or `None` (refused) while converting.
+    pub fn begin(&mut self, converting: bool) -> Option<LoadTicket> {
+        if converting {
+            return None;
+        }
+        self.newest += 1;
+        Some(LoadTicket(self.newest))
+    }
+
+    /// Whether a finished load may show its files: it is the newest one,
+    /// and no conversion started while it ran.
+    pub fn accepts(&self, ticket: LoadTicket, converting: bool) -> bool {
+        ticket.0 == self.newest && !converting
+    }
+}
+
 /// The hub's tooltip: the full name of the one loaded file while its
 /// formats are shown (a long name is cut short in the hub), and none in
 /// every other state, so no earlier file's name lingers.
@@ -487,6 +516,27 @@ mod tests {
         assert_eq!(f, None);
         assert_eq!(saved_in_many(None, Some(dl)), "Saved next to the originals");
         assert_eq!(common_folder(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn only_the_newest_load_counts() {
+        let mut loads = Loads::default();
+        // A slow load (network folder) then a fast one: the fast one wins,
+        // and the slow one finishing last is ignored.
+        let slow = loads.begin(false).unwrap();
+        let fast = loads.begin(false).unwrap();
+        assert!(loads.accepts(fast, false));
+        assert!(!loads.accepts(slow, false));
+        // In order, one at a time: each is accepted.
+        let next = loads.begin(false).unwrap();
+        assert!(loads.accepts(next, false));
+        // Refused while converting; a load that started before the
+        // conversion is dropped when it finishes during it.
+        assert_eq!(loads.begin(true), None);
+        let before = loads.begin(false).unwrap();
+        assert!(!loads.accepts(before, true));
+        // A refused load does not cancel the one in flight.
+        assert!(loads.accepts(before, false));
     }
 
     #[test]

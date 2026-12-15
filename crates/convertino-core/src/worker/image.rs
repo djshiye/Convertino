@@ -257,7 +257,9 @@ pub(crate) fn save(
         Format::Webp => {
             let rgba = img.to_rgba8();
             let enc = webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height());
-            let mem = if lossy_ok {
+            // Lossless sources stay lossless, except when the person asked
+            // for smaller files.
+            let mem = if lossy_ok || q == crate::options::Quality::Smaller {
                 enc.encode(q.webp())
             } else {
                 enc.encode_lossless()
@@ -812,6 +814,39 @@ mod tests {
             convert(&j, &mut Quiet).unwrap();
             std::fs::metadata(j.result_file()).unwrap().len()
         };
+        // WebP from a lossless source is lossless unless smaller files are
+        // asked for. A photo-like (noisy) picture shows the difference.
+        let mut seed = 7u32;
+        let photo = image::RgbImage::from_fn(96, 96, |x, y| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = (seed >> 27) as u8;
+            image::Rgb([(x * 2) as u8 + n, (y * 2) as u8 + n, 120 + n])
+        });
+        let noisy = d.path().join("photo.png");
+        photo.save(&noisy).unwrap();
+        let webp = |quality| {
+            let mut j = job(
+                d.path(),
+                &noisy,
+                Format::Webp,
+                Options {
+                    quality,
+                    keep_location: false,
+                },
+            );
+            j.from = Format::Png;
+            convert(&j, &mut Quiet).unwrap();
+            std::fs::read(j.result_file()).unwrap()
+        };
+        let (s, b, x) = (
+            webp(Quality::Smaller),
+            webp(Quality::Balanced),
+            webp(Quality::Best),
+        );
+        assert_eq!(b, x, "lossless at Balanced and Best");
+        let lossless = |w: &[u8]| w.windows(4).any(|c| c == b"VP8L");
+        assert!(lossless(&b) && !lossless(&s), "Smaller goes lossy");
+        assert!(s.len() < b.len(), "{} < {}", s.len(), b.len());
         for to in [Format::Jpeg, Format::Avif] {
             let (s, b, x) = (
                 size(to, Quality::Smaller),
