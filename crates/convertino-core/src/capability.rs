@@ -98,7 +98,7 @@ pub fn needed(from: Format, to: Format) -> Vec<Capability> {
         return vec![];
     };
     let mut caps = match r {
-        Recipe::Image | Recipe::ImageToPdf | Recipe::PdfToImage | Recipe::PdfToDocx => vec![],
+        Recipe::Image | Recipe::ImageToPdf | Recipe::PdfToImage | Recipe::PdfToText => vec![],
         Recipe::Media => vec![Capability::Encode(to)],
         // Only PDF output needs fonts; the other writers are plain Rust.
         Recipe::Document | Recipe::Table if to == Format::Pdf => vec![Capability::Document],

@@ -10,10 +10,15 @@ use crate::protocol::WorkerError;
 pub fn convert(job: &Job) -> WResult {
     let data = std::fs::read(&job.input).map_err(|_| WorkerError::Failed)?;
     let doc = doc::read(job.from, &data, &job.title)?;
+    publish(&doc, job)
+}
+
+/// Writes a document read from any source in the job's target format.
+pub(crate) fn publish(doc: &doc::Document, job: &Job) -> WResult {
     if job.to == Format::Markdown {
-        return write_markdown(&doc, job);
+        return write_markdown(doc, job);
     }
-    write_document(&doc, job.to, &job.result_file())
+    write_document(doc, job.to, &job.result_file())
 }
 
 /// Markdown: one file, or, when the document has pictures, a folder with

@@ -1,10 +1,14 @@
 //! The text of a PDF as a document: glyphs are collected page by page with
-//! their positions, ordered into lines, regrouped into paragraphs and
-//! headings, and running headers and footers are dropped.
+//! their positions and ordered into lines of cells (text split at wide
+//! gaps). Footnote markers join the line they are raised above, text in
+//! scripts without spaces (Chinese, Japanese) gets none, right-to-left runs
+//! are put back in reading order, and running headers, footers and page
+//! numbers are dropped. [`super::pdf_structure`] then finds paragraphs,
+//! headings, lists and tables.
 //!
 //! This is best effort. PDFs hold positioned glyphs, not paragraphs, so the
-//! structure is guessed from spacing and font sizes. Columns and tables are
-//! read as lines of text.
+//! structure is guessed from spacing and font sizes. Pages set in several
+//! columns are read line by line across the page.
 
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_syntax::Pdf;
@@ -16,8 +20,10 @@ use hayro::hayro_interpret::{
 };
 use hayro::kurbo::{Affine, BezPath, Rect, Shape};
 
-use super::doc::{Block, Document, Inline, Picture};
+use super::doc::{Document, Picture};
+use super::pdf_bidi::{logical, rtl};
 use super::pdf_images::Sink;
+use super::pdf_structure::{Builder, Draft, paragraphs};
 use crate::protocol::WorkerError;
 
 /// Most glyphs kept from one page.
@@ -26,6 +32,8 @@ const MAX_GLYPHS: usize = 1_000_000;
 const MAX_CHARS: usize = 64 << 20;
 /// Outlines are drawn on a grid of this many units to the em.
 const UNITS_PER_EM: f64 = 1000.0;
+/// A gap wider than this many ems splits a line into cells.
+const CELL_GAP: f32 = 0.8;
 
 /// One character on a page, in points with y growing downwards.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,14 +127,25 @@ fn glyph_width(g: &hayro::hayro_interpret::font::PositionedGlyph<'_>, m: &Affine
     }
 }
 
+/// A run of a line's text between two wide gaps (a table cell, or all of
+/// an ordinary line).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Cell {
+    pub text: String,
+    pub left: f32,
+    pub right: f32,
+}
+
 /// A line of text.
 #[derive(Debug, Clone, PartialEq)]
-struct Line {
-    text: String,
-    left: f32,
-    right: f32,
-    y: f32,
-    size: f32,
+pub(super) struct Line {
+    /// All its cells, joined by spaces.
+    pub text: String,
+    pub left: f32,
+    pub right: f32,
+    pub y: f32,
+    pub size: f32,
+    pub cells: Vec<Cell>,
 }
 
 /// Orders pieces into lines (top to bottom), each left to right, with a
@@ -147,52 +166,188 @@ fn lines(mut pieces: Vec<Piece>) -> Vec<Line> {
             _ => clusters.push(vec![p]),
         }
     }
+    merge_markers(&mut clusters);
     clusters.into_iter().filter_map(line).collect()
+}
+
+/// The largest size, mean baseline and horizontal extent of a cluster.
+fn extent(c: &[Piece]) -> (f32, f32, f32, f32) {
+    let size = c.iter().map(|p| p.size).fold(0.0, f32::max);
+    let y = c.iter().map(|p| p.y).sum::<f32>() / c.len().max(1) as f32;
+    let left = c.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+    let right = c.iter().map(|p| p.right.max(p.x)).fold(f32::MIN, f32::max);
+    (size, y, left, right)
+}
+
+/// Footnote markers and other small raised or lowered text sit off the
+/// baseline, so they form a cluster of their own. Each such tiny cluster
+/// joins the line it belongs to; raised digits become superscript digits
+/// and lowered ones subscript digits.
+fn merge_markers(clusters: &mut Vec<Vec<Piece>>) {
+    let mut i = 0;
+    while i < clusters.len() {
+        let Some(c) = clusters.get(i) else { break };
+        let chars: usize = c.iter().map(|p| p.text.chars().count()).sum();
+        let (size, y, left, right) = extent(c);
+        let host = [i + 1, i.wrapping_sub(1)].into_iter().find(|&j| {
+            clusters.get(j).is_some_and(|h| {
+                let (hs, hy, hl, hr) = extent(h);
+                chars <= 3
+                    && size <= hs * 0.85
+                    && (y - hy).abs() <= hs * 0.75
+                    && left >= hl - hs
+                    && right <= hr + hs * 2.0
+            })
+        });
+        let Some(j) = host else {
+            i += 1;
+            continue;
+        };
+        let host_y = clusters.get(j).map_or(y, |h| extent(h).1);
+        let raised = y < host_y;
+        let moved: Vec<Piece> = clusters
+            .remove(i)
+            .into_iter()
+            .map(|mut p| {
+                p.text = p.text.chars().map(|ch| script_digit(ch, raised)).collect();
+                p.y = host_y;
+                p
+            })
+            .collect();
+        let j = if j > i { j - 1 } else { j };
+        if let Some(h) = clusters.get_mut(j) {
+            h.extend(moved);
+        }
+        // Clusters before `i` are unchanged; look at the new one at `i`.
+    }
+}
+
+/// A digit as a superscript (`raised`) or subscript digit.
+fn script_digit(c: char, raised: bool) -> char {
+    const SUP: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    const SUB: [char; 10] = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
+    match c.to_digit(10) {
+        Some(d) => {
+            let table = if raised { SUP } else { SUB };
+            table.get(d as usize).copied().unwrap_or(c)
+        }
+        None => c,
+    }
+}
+
+/// Scripts written without spaces between words.
+fn spaceless(c: char) -> bool {
+    matches!(c,
+        '\u{2E80}'..='\u{2FDF}'   // CJK radicals
+        | '\u{3000}'..='\u{30FF}' // CJK punctuation, Hiragana, Katakana
+        | '\u{3400}'..='\u{4DBF}' // CJK extension A
+        | '\u{4E00}'..='\u{9FFF}' // CJK ideographs
+        | '\u{F900}'..='\u{FAFF}' // CJK compatibility ideographs
+        | '\u{FF00}'..='\u{FFEF}' // full-width forms
+        | '\u{0E00}'..='\u{0E7F}' // Thai
+        | '\u{20000}'..='\u{2FFFF}')
 }
 
 fn line(mut c: Vec<Piece>) -> Option<Line> {
     c.sort_by(|p, q| p.x.total_cmp(&q.x));
     let size = c.iter().map(|p| p.size).fold(0.0, f32::max);
-    let y = c.iter().map(|p| p.y).sum::<f32>() / c.len() as f32;
-    let left = c.first()?.x;
-    let mut right = left;
-    let mut text = String::new();
+    // The baseline of the line's own text, not of raised markers.
+    let main: Vec<&Piece> = c.iter().filter(|p| p.size >= size * 0.85).collect();
+    let y = main.iter().map(|p| p.y).sum::<f32>() / main.len().max(1) as f32;
+    let mut cells: Vec<Cell> = Vec::new();
+    // Each cell's text as drawn units (one glyph's text, or an added
+    // space), so right-to-left runs can be turned around glyph by glyph.
+    let mut units: Vec<Vec<String>> = vec![Vec::new()];
+    let mut cur = Cell {
+        text: String::new(),
+        left: c.first()?.x,
+        right: c.first()?.x,
+    };
     let mut last_right: Option<f32> = None;
     for p in &c {
         if let Some(r) = last_right {
             // Overlapping glyphs (bold drawn twice) are only counted once.
-            if p.x < r - p.size * 0.3 && text.ends_with(p.text.as_str()) && p.x < r - p.size * 0.5 {
+            if p.x < r - p.size * 0.3
+                && cur.text.ends_with(p.text.as_str())
+                && p.x < r - p.size * 0.5
+            {
                 continue;
             }
             let gap = p.x - r;
             // The gap is measured from the drawn shape, not the advance, so
             // glyphs like "1" leave some room of their own.
             let em = p.size.max(1.0);
-            let tight = p.text.starts_with(['.', ',', ';', ':', ')', '!', '?', '%']);
-            let wide = gap > em * if tight { 0.4 } else { 0.22 };
-            if wide && !text.ends_with(' ') && !p.text.starts_with(' ') {
-                text.push(' ');
+            let next = p.text.chars().next().unwrap_or(' ');
+            let prev = cur.text.chars().next_back().unwrap_or(' ');
+            if gap > em * CELL_GAP && !cur.text.trim().is_empty() {
+                units.push(Vec::new());
+                cells.push(std::mem::replace(
+                    &mut cur,
+                    Cell {
+                        text: String::new(),
+                        left: p.x,
+                        right: p.x,
+                    },
+                ));
+            } else {
+                let tight = p.text.starts_with(['.', ',', ';', ':', ')', '!', '?', '%']);
+                let limit = if tight {
+                    0.4
+                } else if rtl(prev) && rtl(next) {
+                    0.35
+                } else {
+                    0.22
+                };
+                let joined = spaceless(prev) && spaceless(next);
+                if gap > em * limit
+                    && !joined
+                    && !cur.text.ends_with(' ')
+                    && !p.text.starts_with(' ')
+                {
+                    cur.text.push(' ');
+                    if let Some(u) = units.last_mut() {
+                        u.push(" ".to_owned());
+                    }
+                }
             }
         }
-        text.push_str(&p.text);
+        cur.text.push_str(&p.text);
+        if let Some(u) = units.last_mut() {
+            u.push(p.text.clone());
+        }
+        cur.right = cur.right.max(p.right.max(p.x));
         last_right = Some(p.right.max(p.x));
-        right = right.max(p.right);
     }
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    cells.push(cur);
+    let cells: Vec<Cell> = cells
+        .into_iter()
+        .zip(units)
+        .map(|(mut k, u)| {
+            k.text = logical(&u).split_whitespace().collect::<Vec<_>>().join(" ");
+            k
+        })
+        .filter(|k| !k.text.is_empty())
+        .collect();
+    let text = cells
+        .iter()
+        .map(|k| k.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
     (!text.is_empty()).then_some(Line {
         text,
-        left,
-        right,
+        left: cells.first()?.left,
+        right: cells.iter().map(|k| k.right).fold(f32::MIN, f32::max),
         y,
         size,
+        cells,
     })
 }
 
-/// One page's lines and its height.
-struct PageText {
-    lines: Vec<Line>,
-    height: f32,
-    pics: Vec<Picture>,
+/// One page's lines, its height and its pictures with their top edges.
+pub(super) struct PageText {
+    pub lines: Vec<Line>,
+    pub height: f32,
+    pub pics: Vec<(f32, Picture)>,
 }
 
 fn page_text<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>, sink: &mut Sink) -> PageText {
@@ -248,6 +403,39 @@ fn drop_running(pages: &mut [PageText]) {
     }
 }
 
+/// Whether a line is a page number: "7", "7 / 12", "- 7 -", "Page 7 of 12".
+fn page_number(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    let t = t
+        .strip_prefix("page")
+        .or_else(|| t.strip_prefix("p."))
+        .unwrap_or(&t)
+        .trim();
+    let t = t.trim_matches(|c: char| matches!(c, '-' | '\u{2013}' | '\u{2014}' | ' '));
+    let mut parts = t.split('/').flat_map(|p| p.split(" of "));
+    let num = |p: &str| {
+        let p = p.trim();
+        (1..=4).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit())
+    };
+    let first = parts.next().is_some_and(num);
+    let rest: Vec<&str> = parts.collect();
+    first && rest.len() <= 1 && rest.iter().all(|p| num(p))
+}
+
+/// Removes page numbers at the top or bottom edge of every page.
+fn drop_page_numbers(pages: &mut [PageText]) {
+    for p in pages.iter_mut() {
+        let h = p.height;
+        let last = p.lines.len().saturating_sub(1);
+        let mut n = 0;
+        p.lines.retain(|l| {
+            let outer = n == 0 || n == last;
+            n += 1;
+            !(outer && (l.y < h * 0.09 || l.y > h * 0.91) && page_number(&l.text))
+        });
+    }
+}
+
 /// The font size most characters use: the body text.
 fn body_size(pages: &[PageText]) -> f32 {
     let mut tally: std::collections::BTreeMap<i32, usize> = std::collections::BTreeMap::new();
@@ -259,103 +447,6 @@ fn body_size(pages: &[PageText]) -> f32 {
         .max_by_key(|(_, n)| *n)
         .map_or(10.0, |(s, _)| s as f32 / 2.0)
         .max(1.0)
-}
-
-/// Whether a paragraph so far ended a sentence.
-fn ends_sentence(s: &str) -> bool {
-    s.trim_end()
-        .ends_with(['.', '!', '?', ':', ';', '\u{201d}', '"', '\u{2026}'])
-}
-
-/// Appends a line to a paragraph, joining words split by a hyphen.
-fn join(para: &mut String, line: &str) {
-    if para.ends_with('-')
-        && para.chars().rev().nth(1).is_some_and(char::is_alphabetic)
-        && line.chars().next().is_some_and(char::is_lowercase)
-    {
-        para.pop();
-    } else if !para.is_empty() {
-        para.push(' ');
-    }
-    para.push_str(line);
-}
-
-/// A paragraph being built.
-struct Draft {
-    text: String,
-    size: f32,
-    lines: usize,
-    /// First and last page its lines come from.
-    first: usize,
-    last: usize,
-}
-
-fn starts_item(s: &str) -> bool {
-    let t = s.trim_start();
-    let digits = t.chars().take_while(char::is_ascii_digit).count();
-    if (1..=3).contains(&digits)
-        && let Some(rest) = t.get(digits..)
-        && rest.starts_with(['.', ')'])
-        && rest.get(1..).is_some_and(|r| r.starts_with(' '))
-    {
-        return true;
-    }
-    t.starts_with([
-        '\u{2022}', '\u{25cf}', '\u{25aa}', '\u{2013}', '\u{2014}', '*',
-    ])
-}
-
-/// Groups the lines of all pages into drafts.
-fn paragraphs(pages: &[PageText]) -> Vec<Draft> {
-    let mut out: Vec<Draft> = Vec::new();
-    for (n, page) in pages.iter().enumerate() {
-        let (min_left, max_right) = page.lines.iter().fold((f32::MAX, 0.0f32), |(l, r), x| {
-            (l.min(x.left), r.max(x.right))
-        });
-        let width = (max_right - min_left).max(1.0);
-        let mut prev: Option<&Line> = None;
-        let mut first_on_page = true;
-        for l in &page.lines {
-            let new = match (prev, out.last()) {
-                (Some(p), Some(d)) => {
-                    let step = l.y - p.y;
-                    let size = p.size.max(l.size);
-                    let bigger = (l.size - p.size).abs() > p.size.max(l.size) * 0.12;
-                    let short = p.right - p.left < width * 0.6 && d.lines >= 1;
-                    let indent = l.left > p.left + size * 1.2 && l.left < p.left + size * 6.0;
-                    step > size * 1.65
-                        || step < -size * 0.5
-                        || bigger
-                        || short
-                        || indent
-                        || starts_item(&l.text)
-                }
-                (None, Some(d)) if first_on_page => {
-                    // A paragraph may run across a page break.
-                    !(!ends_sentence(&d.text)
-                        && l.text.chars().next().is_some_and(char::is_lowercase)
-                        && (l.size - d.size).abs() < d.size * 0.12)
-                }
-                _ => true,
-            };
-            first_on_page = false;
-            if new {
-                out.push(Draft {
-                    text: l.text.clone(),
-                    size: l.size,
-                    lines: 1,
-                    first: n,
-                    last: n,
-                });
-            } else if let Some(d) = out.last_mut() {
-                join(&mut d.text, &l.text);
-                d.lines += 1;
-                d.last = n;
-            }
-            prev = Some(l);
-        }
-    }
-    out
 }
 
 /// The document for a PDF.
@@ -380,146 +471,45 @@ pub(crate) fn document(
         progress((i + 1) as f32 / count as f32);
     }
     drop_running(&mut texts);
+    drop_page_numbers(&mut texts);
     let body = body_size(&texts);
     let drafts: Vec<Draft> = paragraphs(&texts)
         .into_iter()
         .filter(|d| !d.text.trim().is_empty())
         .collect();
-    // A page's pictures follow its text: after the last paragraph that
-    // touches the page and before the next page's first one.
-    let mut pics: Vec<std::vec::IntoIter<Picture>> = texts
+    // Pictures go where they sit: before the first paragraph of their page
+    // that starts below their top edge, or after the page's text.
+    let mut pics: Vec<std::collections::VecDeque<(f32, Picture)>> = texts
         .iter_mut()
-        .map(|t| std::mem::take(&mut t.pics).into_iter())
+        .map(|t| {
+            let mut v = std::mem::take(&mut t.pics);
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v.into()
+        })
         .collect();
-    let mut next_page = 0usize;
-    let mut blocks = Vec::new();
-    let mut flush = |upto: usize, blocks: &mut Vec<Block>| {
-        while next_page < upto.min(count) {
-            let page = pics.get_mut(next_page).into_iter().flatten();
-            blocks.extend(page.map(Block::Image));
-            next_page += 1;
+    let mut out = Builder::new(&drafts, body);
+    for d in &drafts {
+        for (n, page) in pics.iter_mut().enumerate().take(d.first + 1) {
+            while page
+                .front()
+                .is_some_and(|(top, _)| n < d.first || *top < d.y)
+            {
+                if let Some((_, p)) = page.pop_front() {
+                    out.picture(p);
+                }
+            }
         }
-    };
-    flush(drafts.first().map_or(count, |d| d.first), &mut blocks);
-    for (i, d) in drafts.iter().enumerate() {
-        blocks.push(block(d, body));
-        flush(drafts.get(i + 1).map_or(count, |n| n.first), &mut blocks);
+        out.draft(d);
+    }
+    for (_, p) in pics.into_iter().flatten() {
+        out.picture(p);
     }
     Ok(Document {
         title: title.to_owned(),
-        blocks,
+        blocks: out.finish(),
     })
 }
 
-fn block(d: &Draft, body: f32) -> Block {
-    let ratio = d.size / body;
-    let heading = ratio >= 1.15 && d.lines <= 3 && d.text.chars().count() <= 160;
-    let text = vec![Inline::Text(d.text.clone())];
-    if heading {
-        let level = if ratio >= 1.7 {
-            1
-        } else if ratio >= 1.35 {
-            2
-        } else {
-            3
-        };
-        Block::Heading(level, text)
-    } else {
-        Block::Paragraph(text)
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::worker::doc::{Block, Inline};
-
-    const MULTI: &[u8] = include_bytes!("../../tests/fixtures/multipage.pdf");
-
-    fn texts(doc: &Document) -> Vec<(String, &'static str)> {
-        doc.blocks
-            .iter()
-            .map(|b| match b {
-                Block::Heading(_, i) | Block::Paragraph(i) => {
-                    let t = match i.first() {
-                        Some(Inline::Text(t)) => t.clone(),
-                        _ => String::new(),
-                    };
-                    (
-                        t,
-                        if matches!(b, Block::Heading(..)) {
-                            "h"
-                        } else {
-                            "p"
-                        },
-                    )
-                }
-                _ => (String::new(), "?"),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn reading_order_paragraphs_and_headings() {
-        let pdf = super::super::pdf::open(MULTI.to_vec()).unwrap();
-        let doc = document(&pdf, "T", |_| {}).unwrap();
-        let t = texts(&doc);
-        assert_eq!(t.iter().filter(|(_, k)| *k == "h").count(), 5, "{t:#?}");
-        assert_eq!(t.iter().filter(|(_, k)| *k == "p").count(), 12, "{t:#?}");
-        assert_eq!(t[0], ("Fidelity Sample Report".to_owned(), "h"));
-        assert_eq!(t[1], ("Section 1 overview".to_owned(), "h"));
-        assert!(
-            t[2].0
-                .starts_with("CONVERTINO-PDF-MARKER-P1. The quick brown fox"),
-            "{}",
-            t[2].0
-        );
-        assert!(t[2].0.contains("some café style accents"), "{}", t[2].0);
-        assert!(
-            t.iter()
-                .all(|(s, _)| !s.contains("Fidelity Report") && !s.starts_with("Page ")),
-            "running header and page numbers are dropped"
-        );
-        // Markers come in page order.
-        let marks: Vec<_> = t
-            .iter()
-            .filter_map(|(s, _)| s.strip_prefix("CONVERTINO-PDF-MARKER-P"))
-            .map(|s| s.chars().next().unwrap())
-            .collect();
-        assert_eq!(marks, ['1', '2', '3', '4']);
-    }
-
-    #[test]
-    fn mutated_files_never_panic() {
-        // A cheap fuzz: flip bytes and cut the file at many places.
-        let mut seed = 0x2545_f491_4f6c_dd1du64;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for round in 0..60 {
-            let mut data = MULTI.to_vec();
-            for _ in 0..(1 + round % 8) {
-                let i = (next() as usize) % data.len();
-                data[i] = next() as u8;
-            }
-            if round % 5 == 0 {
-                data.truncate((next() as usize) % data.len());
-            }
-            if let Ok(pdf) = super::super::pdf::open(data) {
-                let _ = document(&pdf, "T", |_| {});
-                let page = pdf.pages().first().map(|p| {
-                    super::super::pdf::render_page(
-                        p,
-                        &hayro::RenderCache::new(),
-                        &InterpreterSettings::default(),
-                        0.2,
-                    )
-                });
-                drop(page);
-            }
-        }
-    }
-}
+#[path = "pdf_text_tests.rs"]
+mod tests;

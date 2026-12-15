@@ -19,8 +19,9 @@ pub enum Recipe {
     ImageToPdf,
     /// Render PDF pages to pictures in Rust.
     PdfToImage,
-    /// PDF text, regrouped into paragraphs and written as DOCX in Rust.
-    PdfToDocx,
+    /// PDF text, regrouped into headings, paragraphs, lists and tables and
+    /// written as DOCX or plain text in Rust.
+    PdfToText,
     /// Audio or video through FFmpeg.
     Media,
     /// Markdown, HTML, text, DOCX or ODT through the Rust document model;
@@ -73,11 +74,12 @@ fn candidates(from: Format) -> Vec<Format> {
         f if f.family() == Family::Image => IMAGE_OUT.to_vec(),
         f if f.family() == Family::Audio => AUDIO_OUT.to_vec(),
         f if f.family() == Family::Video => VIDEO_OUT.to_vec(),
-        Pdf => vec![Docx, Png, Jpeg],
-        Docx => vec![Pdf, Markdown, Odt],
-        Odt => vec![Docx, Pdf, Markdown],
-        Markdown => vec![Pdf, Docx, Html, Odt],
-        Html => vec![Pdf, Docx, Markdown, Odt],
+        Pdf => vec![Docx, Png, Jpeg, Txt],
+        Docx => vec![Pdf, Markdown, Odt, Html, Txt],
+        Odt => vec![Docx, Pdf, Markdown, Html, Txt],
+        Markdown => vec![Pdf, Docx, Html, Odt, Txt],
+        Html => vec![Pdf, Docx, Markdown, Odt, Txt],
+        Epub => vec![Pdf, Docx, Markdown, Odt, Html, Txt],
         Txt => vec![Pdf, Docx, Odt, Markdown, Html],
         Csv => vec![Xlsx, Ods, Pdf],
         Xlsx | Xls => vec![Csv, Ods, Pdf],
@@ -98,8 +100,8 @@ pub fn recipe(from: Format, to: Format) -> Option<Recipe> {
         (Family::Image, _, _) => Recipe::Image,
         (Family::Audio | Family::Video, _, _) => Recipe::Media,
         (_, Pdf, Png | Jpeg) => Recipe::PdfToImage,
-        (_, Pdf, Docx) => Recipe::PdfToDocx,
-        (_, Markdown | Html | Txt | Docx | Odt, _) => Recipe::Document,
+        (_, Pdf, Docx | Txt) => Recipe::PdfToText,
+        (_, Markdown | Html | Txt | Docx | Odt | Epub, _) => Recipe::Document,
         (Family::Table, _, _) => Recipe::Table,
         _ => return None,
     };
@@ -116,7 +118,7 @@ pub fn tools_needed(from: Format, to: Format) -> Vec<Tool> {
         Recipe::Image
         | Recipe::ImageToPdf
         | Recipe::PdfToImage
-        | Recipe::PdfToDocx
+        | Recipe::PdfToText
         | Recipe::Document
         | Recipe::Table => vec![],
     };
@@ -212,10 +214,16 @@ mod tests {
         assert_eq!(order(Png), vec![Jpeg, Webp, Avif, Gif, Tiff, Bmp, Pdf]);
         assert_eq!(order(Flac), vec![Mp3, M4a, Opus, Wav]);
         assert_eq!(order(Mkv), vec![Mp4, Webm, Mov, Gif, Mp3, M4a]);
-        assert_eq!(order(Docx), vec![Pdf, Markdown, Odt]);
-        assert_eq!(order(Odt), vec![Docx, Pdf, Markdown]);
-        assert_eq!(order(Markdown), vec![Pdf, Docx, Html, Odt]);
-        assert_eq!(order(Pdf), vec![Docx, Png, Jpeg]);
+        assert_eq!(order(Docx), vec![Pdf, Markdown, Odt, Html, Txt]);
+        assert_eq!(order(Odt), vec![Docx, Pdf, Markdown, Html, Txt]);
+        assert_eq!(order(Markdown), vec![Pdf, Docx, Html, Odt, Txt]);
+        assert_eq!(order(Html), vec![Pdf, Docx, Markdown, Odt, Txt]);
+        assert_eq!(order(Txt), vec![Pdf, Docx, Odt, Markdown, Html]);
+        assert_eq!(order(Pdf), vec![Docx, Png, Jpeg, Txt]);
+        assert_eq!(order(Epub), vec![Pdf, Docx, Markdown, Odt, Html, Txt]);
+        assert_eq!(order(Jxl), vec![Jpeg, Png, Webp, Avif, Gif, Tiff, Bmp, Pdf]);
+        assert_eq!(order(Wma), vec![Mp3, M4a, Opus, Flac, Wav]);
+        assert_eq!(order(Mts), vec![Mp4, Webm, Mkv, Mov, Gif, Mp3, M4a]);
         assert_eq!(order(Csv), vec![Xlsx, Ods, Pdf]);
         assert_eq!(order(Xls), vec![Csv, Ods, Pdf]);
         assert_eq!(order(Ods), vec![Xlsx, Csv, Pdf]);

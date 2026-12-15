@@ -26,16 +26,17 @@ const MIN_SIDE: u32 = 8;
 /// Collects the pictures of one PDF, page by page.
 #[derive(Default)]
 pub(super) struct Sink {
-    /// Pictures of the page being read.
-    page: Vec<Picture>,
+    /// Pictures of the page being read, each with the page position of its
+    /// top edge (points, y growing downwards).
+    page: Vec<(f32, Picture)>,
     seen: HashSet<u128>,
     kept: usize,
     decoded: u64,
 }
 
 impl Sink {
-    /// The pictures found since the last call.
-    pub(super) fn take_page(&mut self) -> Vec<Picture> {
+    /// The pictures found since the last call, with their top edges.
+    pub(super) fn take_page(&mut self) -> Vec<(f32, Picture)> {
         std::mem::take(&mut self.page)
     }
 
@@ -55,7 +56,14 @@ impl Sink {
         {
             return;
         }
-        let [a, b, c, d, ..] = props.transform.as_coeffs();
+        let [a, b, c, d, _, f] = props.transform.as_coeffs();
+        // Top edge: the smallest y of the image's four corners.
+        let (fw, fh) = (f64::from(w), f64::from(h));
+        let top = [0.0, b * fw, d * fh, b * fw + d * fh]
+            .into_iter()
+            .fold(f64::MAX, f64::min)
+            + f;
+        let top = if top.is_finite() { top as f32 } else { 0.0 };
         // The transform maps pixel space to the page.
         let (dw, dh) = (a.hypot(b) as f32 * w as f32, c.hypot(d) as f32 * h as f32);
         let size = (dw.is_finite() && dh.is_finite() && dw > 0.5 && dh > 0.5).then_some((dw, dh));
@@ -66,7 +74,7 @@ impl Sink {
         if pic.data.is_some() {
             self.kept += 1;
             self.decoded += cost;
-            self.page.push(pic);
+            self.page.push((top, pic));
         }
     }
 }

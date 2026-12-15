@@ -167,12 +167,13 @@ pub fn to_images(job: &Job, rep: &mut dyn Reporter) -> WResult {
     Ok(())
 }
 
-/// PDF to DOCX: the text of every page is put in reading order, regrouped
-/// into paragraphs and headings, and written as a Word document. Layout is
+/// PDF to DOCX or plain text: the text of every page is put in reading
+/// order, regrouped into headings, paragraphs, lists and tables, and
+/// written in the target format. Layout is
 /// not kept (the menu says so). Embedded pictures follow the text of their
 /// page. A PDF without a text layer, such as a scan, is refused instead of
 /// giving a document of pictures only.
-pub fn to_docx(job: &Job, rep: &mut dyn Reporter) -> WResult {
+pub fn to_text(job: &Job, rep: &mut dyn Reporter) -> WResult {
     let pdf = open_file(&job.input)?;
     rep.progress(0.1);
     let doc = super::pdf_text::document(&pdf, &job.title, |p| rep.progress(0.1 + p * 0.8))?;
@@ -183,5 +184,5 @@ pub fn to_docx(job: &Job, rep: &mut dyn Reporter) -> WResult {
     {
         return Err(WorkerError::NoText);
     }
-    super::document::write_document(&doc, Format::Docx, &job.result_file())
+    super::document::publish(&doc, job)
 }

@@ -13,7 +13,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{engine, sample_png, try_sh};
+use common::{engine, fixture, sample_png, try_sh};
 use convertino_core::{CancelToken, Format, Options, Quality, Request};
 use image::{ImageDecoder, ImageEncoder};
 
@@ -113,6 +113,27 @@ fn photo_location_follows_the_preference() {
     let pdf = convert(&src, Format::Pdf, None, Options::default());
     let raw = std::fs::read(&pdf).unwrap();
     assert!(!raw.windows(6).any(|w| w == b"Exif\0\0"), "PDF");
+}
+
+/// JPEG XL follows the same rule: a photo's GPS position is dropped by
+/// default and kept only on request. The fixture is a JPEG with a GPS
+/// folder, recompressed losslessly by cjxl, which keeps its EXIF box.
+#[test]
+fn jpeg_xl_location_follows_the_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("beach.jxl");
+    std::fs::copy(fixture("gps.jxl"), &src).unwrap();
+    for to in [Format::Png, Format::Jpeg, Format::Webp] {
+        let out = convert(&src, to, None, Options::default());
+        let raw = std::fs::read(&out).unwrap();
+        assert!(!raw.windows(6).any(|w| w == b"Exif\0\0"), "{to:?}: removed");
+        assert_eq!(exif_of(&out), None, "{to:?}: removed by default");
+        let kept = convert(&src, to, None, KEEP);
+        assert!(
+            exif_of(&kept).is_some_and(|e| has_gps(&e)),
+            "{to:?}: kept on request"
+        );
+    }
 }
 
 fn ffprobe_tags(path: &Path) -> String {

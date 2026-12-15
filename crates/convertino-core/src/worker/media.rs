@@ -351,6 +351,19 @@ pub(crate) fn progress_seconds(line: &str) -> Option<f64> {
     (us >= 0.0).then_some(us / 1_000_000.0)
 }
 
+/// Options that go before the input. MPEG program and transport streams
+/// (DVD, camcorder and TV recordings) and old AVI, FLV and ASF files may
+/// carry packets without timestamps, which Matroska and MP4 refuse when the
+/// streams are copied; FFmpeg makes them up from the frame order.
+pub(crate) fn input_args(from: Format) -> &'static [&'static str] {
+    match from {
+        Format::Mpeg | Format::Mts | Format::Avi | Format::Flv | Format::Wmv => {
+            &["-fflags", "+genpts"]
+        }
+        _ => &[],
+    }
+}
+
 /// Converts audio or video.
 pub fn convert(job: &Job, rep: &mut dyn Reporter) -> WResult {
     let p = probe_file(&job.input)?;
@@ -365,8 +378,9 @@ pub fn convert(job: &Job, rep: &mut dyn Reporter) -> WResult {
             "error",
             "-protocol_whitelist",
             "file",
-            "-i",
         ])
+        .args(input_args(job.from))
+        .arg("-i")
         .arg(&job.input)
         .args(&args)
         .args(["-progress", "pipe:1", "-nostats", "-n"])
@@ -486,6 +500,13 @@ mod tests {
             plan_args(Format::Webm, Format::Mp4, &p, &none, Options::default()),
             Err(WorkerError::Missing(Tool::Ffmpeg))
         );
+    }
+
+    #[test]
+    fn streams_without_timestamps_get_them() {
+        assert_eq!(input_args(Format::Mpeg), ["-fflags", "+genpts"]);
+        assert_eq!(input_args(Format::Mts), ["-fflags", "+genpts"]);
+        assert!(input_args(Format::Mp4).is_empty());
     }
 
     #[test]

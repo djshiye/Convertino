@@ -8,8 +8,9 @@ use crate::protocol::WorkerError;
 use crate::worker::doc::{Block, Document, Inline, Picture, read, table_document};
 use std::process::Command;
 
-fn glyph(adv: f32, brk: bool, space: bool) -> Glyph {
+pub(super) fn glyph(adv: f32, brk: bool, space: bool) -> Glyph {
     Glyph {
+        level: 0,
         font: 0,
         gid: 1,
         adv,
@@ -87,7 +88,7 @@ fn column_widths_fit_the_page() {
     assert!((w.iter().sum::<f32>() - 100.0).abs() < 0.1);
 }
 
-fn para(t: &str) -> Block {
+pub(super) fn para(t: &str) -> Block {
     Block::Paragraph(vec![Inline::Text(t.into())])
 }
 

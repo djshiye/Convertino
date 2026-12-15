@@ -59,6 +59,7 @@ pub const FAMILIES: &[FamilyEntry] = &[
             Format::Tiff,
             Format::Ico,
             Format::Svg,
+            Format::Jxl,
         ],
     },
     FamilyEntry {
@@ -71,6 +72,11 @@ pub const FAMILIES: &[FamilyEntry] = &[
             Format::Mkv,
             Format::Mov,
             Format::Avi,
+            Format::Wmv,
+            Format::Mpeg,
+            Format::Mts,
+            Format::ThreeGp,
+            Format::Flv,
         ],
     },
     FamilyEntry {
@@ -84,6 +90,8 @@ pub const FAMILIES: &[FamilyEntry] = &[
             Format::Opus,
             Format::Flac,
             Format::Wav,
+            Format::Aiff,
+            Format::Wma,
         ],
     },
     FamilyEntry {
@@ -96,7 +104,13 @@ pub const FAMILIES: &[FamilyEntry] = &[
         label: "Documents",
         icon: "x-office-document-symbolic",
         action: "Choose a document…",
-        formats: &[Format::Docx, Format::Odt, Format::Html, Format::Txt],
+        formats: &[
+            Format::Docx,
+            Format::Odt,
+            Format::Html,
+            Format::Txt,
+            Format::Epub,
+        ],
     },
     FamilyEntry {
         label: "Markdown",

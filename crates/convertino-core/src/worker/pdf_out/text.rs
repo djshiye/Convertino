@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use harfrust::{Buffer, ShapeOptions, ShaperFont};
+use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
+use unicode_bidi::BidiInfo;
 use unicode_linebreak::linebreaks;
 
 use super::fonts::{FontSet, slot};
@@ -44,6 +45,8 @@ pub struct Glyph {
     pub space: bool,
     /// A forced line break; draws nothing.
     pub hard: bool,
+    /// Bidi embedding level: odd is right to left.
+    pub level: u8,
 }
 
 /// Shaped text.
@@ -51,6 +54,22 @@ pub struct Glyph {
 pub struct Para {
     pub text: String,
     pub glyphs: Vec<Glyph>,
+    /// The paragraph reads right to left (its first strong letter is
+    /// Hebrew, Arabic and the like), so its lines sit at the right edge.
+    pub rtl: bool,
+}
+
+impl Para {
+    /// Where a line `width` wide starts in a column at `x`, `w` wide:
+    /// right-to-left paragraphs sit at the right edge, unless a list marker
+    /// on the left starts them.
+    pub fn line_x(&self, x: f32, w: f32, width: f32, marker: bool) -> f32 {
+        if self.rtl && !marker {
+            x + (w - width).max(0.0)
+        } else {
+            x
+        }
+    }
 }
 
 /// A line: a range of glyphs and its width without trailing spaces.
@@ -106,10 +125,16 @@ impl<'a> Shaper<'a> {
             &self.set.sans
         };
         let first = main.get(slot(s.bold, s.italic)).copied().unwrap_or(0);
-        let chain = [first, self.set.sans[0], self.set.mono[0]];
-        let found = chain
+        let (head, tail) = if s.mono {
+            ([first, self.set.mono[0]], self.set.sans[0])
+        } else {
+            ([first, self.set.sans[0]], self.set.mono[0])
+        };
+        // Body text tries proper fallback fonts before the monospaced one.
+        let found = head
             .iter()
             .chain(self.set.fallbacks.iter())
+            .chain(std::iter::once(&tail))
             .copied()
             .find(|&i| self.has(i, c));
         let i = found.unwrap_or(first);
@@ -156,7 +181,10 @@ impl<'a> Shaper<'a> {
             }
         }
         let opps: Vec<usize> = linebreaks(&para.text).map(|(o, _)| o).collect();
-        for (font, si, a, b) in runs {
+        let levels = bidi_levels(&para.text);
+        para.rtl =
+            unicode_bidi::get_base_direction(para.text.as_str()) == unicode_bidi::Direction::Rtl;
+        for (font, si, a, b) in split_levels(&runs, &levels) {
             let Some(span) = spans.get(si) else { continue };
             if font == usize::MAX {
                 para.glyphs.push(Glyph {
@@ -172,10 +200,12 @@ impl<'a> Shaper<'a> {
                     brk: false,
                     space: false,
                     hard: true,
+                    level: 0,
                 });
                 continue;
             }
-            self.shape_run(&mut para, font, span, size, (a, b), &opps);
+            let level = levels.get(a).copied().unwrap_or(0);
+            self.shape_run(&mut para, font, span, size, (a, b, level), &opps);
         }
         para
     }
@@ -186,7 +216,7 @@ impl<'a> Shaper<'a> {
         font: usize,
         span: &Span,
         size: f32,
-        (a, b): (usize, usize),
+        (a, b, level): (usize, usize, u8),
         opps: &[usize],
     ) {
         let Some(file) = self.set.files.get(font) else {
@@ -198,6 +228,12 @@ impl<'a> Shaper<'a> {
         let sf = ShaperFont::new(&file.hb);
         let mut buf = Buffer::new();
         buf.push_str(run);
+        let rtl = level % 2 == 1;
+        buf.set_direction(if rtl {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        });
         buf.guess_segment_properties();
         if harfrust::shape(&sf, &mut buf, ShapeOptions::new()).is_err() {
             return;
@@ -216,7 +252,17 @@ impl<'a> Shaper<'a> {
         clusters.sort_unstable();
         clusters.dedup();
         let mut prev_cluster = u32::MAX;
-        for (info, pos) in infos.iter().zip(out_pos) {
+        // Right-to-left output comes in visual order: keep glyphs in
+        // logical order here, so lines break correctly; [`visual`] turns
+        // each line back.
+        let mut order: Vec<usize> = (0..infos.len()).collect();
+        if rtl {
+            order.reverse();
+        }
+        for (info, pos) in order
+            .into_iter()
+            .filter_map(|i| infos.get(i).zip(out_pos.get(i)))
+        {
             let c0 = info.cluster as usize;
             // `clusters` is sorted: a binary search keeps long runs linear
             // (a linear scan here made one long unbroken line quadratic).
@@ -240,9 +286,69 @@ impl<'a> Shaper<'a> {
                 brk: new_cluster && opps.binary_search(&start).is_ok(),
                 space: ch.is_some_and(|c| c == ' ' || c == '\u{a0}' || c == '\u{3000}'),
                 hard: false,
+                level,
             });
         }
     }
+}
+
+/// The bidi embedding level of each byte of `text` (Unicode UAX 9).
+fn bidi_levels(text: &str) -> Vec<u8> {
+    let info = BidiInfo::new(text, None);
+    if !info.has_rtl() {
+        return vec![0; text.len()];
+    }
+    info.levels.iter().map(|l| l.number()).collect()
+}
+
+/// `runs` split wherever the bidi level changes.
+fn split_levels(
+    runs: &[(usize, usize, usize, usize)],
+    levels: &[u8],
+) -> Vec<(usize, usize, usize, usize)> {
+    let mut out = Vec::with_capacity(runs.len());
+    for &(font, si, a, b) in runs {
+        let mut start = a;
+        let mut prev = levels.get(a).copied();
+        for i in a..b {
+            let l = levels.get(i).copied();
+            if l != prev {
+                out.push((font, si, start, i));
+                start = i;
+                prev = l;
+            }
+        }
+        out.push((font, si, start, b));
+    }
+    out
+}
+
+/// One line's glyphs in the order they are drawn, left to right (UAX 9 L2):
+/// from the highest level down to the lowest odd one, every run at that
+/// level or above is reversed.
+pub fn visual(g: &[Glyph]) -> Vec<Glyph> {
+    let mut out = g.to_vec();
+    let max = out.iter().map(|x| x.level).max().unwrap_or(0);
+    let Some(low) = out.iter().map(|x| x.level).filter(|l| l % 2 == 1).min() else {
+        return out;
+    };
+    for lvl in (low..=max).rev() {
+        let mut i = 0;
+        while i < out.len() {
+            if out.get(i).is_some_and(|x| x.level >= lvl) {
+                let s = i;
+                while out.get(i).is_some_and(|x| x.level >= lvl) {
+                    i += 1;
+                }
+                if let Some(run) = out.get_mut(s..i) {
+                    run.reverse();
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Greedy line breaking at `width` points. Spaces may hang past the edge.

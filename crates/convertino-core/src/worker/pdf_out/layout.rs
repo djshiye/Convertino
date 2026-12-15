@@ -2,7 +2,7 @@
 
 use super::image::ImageStore;
 use super::page::{MARGIN, Op, Page};
-use super::text::{Glyph, Line, NO_LINK, Para, Shaper, Span, break_lines};
+use super::text::{Glyph, Line, NO_LINK, Para, Shaper, Span, break_lines, visual};
 use crate::worker::doc::{Block, Inline, safe_url};
 
 /// Most pages written before giving up.
@@ -508,7 +508,8 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 continue;
             }
             for l in lines.iter().skip(idx).take(take) {
-                self.line(&para.glyphs, *l, ctx.x, size, lh);
+                let x = para.line_x(ctx.x, ctx.w, l.width, self.marker.is_some());
+                self.line(&para.glyphs, *l, x, size, lh);
             }
             idx += take;
             if idx < lines.len() {
@@ -519,7 +520,7 @@ impl<'s, 'f> Layouter<'s, 'f> {
 
     fn line(&mut self, g: &[Glyph], l: Line, x: f32, size: f32, lh: f32) {
         let base = self.y + lh * 0.5 + size * 0.33;
-        let glyphs: Vec<Glyph> = g.get(l.start..l.end).unwrap_or_default().to_vec();
+        let glyphs: Vec<Glyph> = visual(g.get(l.start..l.end).unwrap_or_default());
         if let Some((m, mx)) = self.marker.take() {
             self.page().ops.push(Op::Text {
                 x: mx,

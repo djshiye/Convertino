@@ -141,7 +141,13 @@ fn check_file(from: Format, to: Format, path: &Path) -> Result<(), String> {
     let text = || std::fs::read_to_string(path).unwrap_or_default();
     let doc_source = matches!(
         from,
-        Format::Markdown | Format::Html | Format::Txt | Format::Docx | Format::Odt | Format::Pdf
+        Format::Markdown
+            | Format::Html
+            | Format::Txt
+            | Format::Docx
+            | Format::Odt
+            | Format::Pdf
+            | Format::Epub
     );
     match to.family() {
         Family::Image => {
