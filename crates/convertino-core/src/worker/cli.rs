@@ -12,6 +12,8 @@
 //!   --time=<seconds>      wall-clock limit
 //!   --landlock=<job dir>  confine itself with Landlock to this folder
 //!   --allow-read=<path>   with --landlock, a file it may also read
+//!   --quality=<preset>    smaller, balanced (default) or best
+//!   --keep-location       keep GPS location data where the target can hold it
 //! ```
 
 use std::ffi::{OsStr, OsString};
@@ -21,6 +23,7 @@ use std::time::Duration;
 use super::Job;
 use crate::capability::Capability;
 use crate::format::Format;
+use crate::options::{KEEP_LOCATION_FLAG, Options, QUALITY_FLAG, Quality};
 use crate::sandbox::confine::Confinement;
 
 /// What the worker was asked to do.
@@ -81,6 +84,7 @@ pub fn parse(args: &[OsString]) -> Option<Invocation> {
     let mut confine = Confinement::default();
     let mut memory = None;
     let mut time = None;
+    let mut options = Options::default();
     let mut rest = args;
     while let Some((first, tail)) = rest.split_first() {
         if !first.to_string_lossy().starts_with("--") {
@@ -92,6 +96,10 @@ pub fn parse(args: &[OsString]) -> Option<Invocation> {
             memory = Some(n?);
         } else if let Some(n) = number(first, "--time") {
             time = Some(Duration::from_secs(n?));
+        } else if let Some(q) = value(first, QUALITY_FLAG) {
+            options.quality = Quality::from_id(q.to_str()?)?;
+        } else if first.to_str() == Some(KEEP_LOCATION_FLAG) {
+            options.keep_location = true;
         } else if let Some(p) = value(first, "--landlock") {
             confine.landlock_job = Some(PathBuf::from(p));
         } else {
@@ -111,6 +119,7 @@ pub fn parse(args: &[OsString]) -> Option<Invocation> {
             input: input.into(),
             out_dir: out.into(),
             title: title.to_string_lossy().into_owned(),
+            options,
         }),
         ("thumbnail", [from, input]) => Mode::Thumbnail {
             from: Format::from_id(text(from)?)?,
@@ -166,6 +175,48 @@ mod tests {
         };
         assert_eq!((job.from, job.to), (Format::Png, Format::Jpeg));
         assert_eq!(job.title, "Holiday");
+        assert_eq!(job.options, Options::default(), "no flags: defaults");
+    }
+
+    #[test]
+    fn parses_quality_and_location() {
+        let inv = parse(&os(&[
+            "--fsize=10",
+            "--quality=best",
+            "--keep-location",
+            "convert",
+            "jpeg",
+            "png",
+            "/in",
+            "/out",
+            "t",
+        ]))
+        .unwrap();
+        let Mode::Convert(job) = inv.mode else {
+            panic!("not convert")
+        };
+        assert_eq!(
+            job.options,
+            Options {
+                quality: Quality::Best,
+                keep_location: true
+            }
+        );
+        // The app's own flags round-trip.
+        let mut args = Options {
+            quality: Quality::Smaller,
+            keep_location: false,
+        }
+        .worker_args();
+        args.extend(os(&["convert", "png", "jpeg", "/in", "/out", "t"]));
+        let Mode::Convert(job) = parse(&args).unwrap().mode else {
+            panic!("not convert")
+        };
+        assert_eq!(job.options.quality, Quality::Smaller);
+        assert!(!job.options.keep_location);
+        // Unknown presets and flags are refused, not ignored.
+        assert!(parse(&os(&["--quality=ultra", "probe", "heic-decode"])).is_none());
+        assert!(parse(&os(&["--keep-location=yes", "probe", "heic-decode"])).is_none());
     }
 
     #[test]

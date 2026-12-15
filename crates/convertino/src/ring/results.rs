@@ -71,7 +71,12 @@ impl Ring {
         match s.outputs.as_slice() {
             [one] => Some(gio::File::for_path(&one.output)),
             [] => None,
-            _ => s.folder.as_ref().map(gio::File::for_path),
+            // Results in several folders: the first one's folder.
+            [first, ..] => s
+                .folder
+                .as_deref()
+                .or_else(|| first.output.parent())
+                .map(gio::File::for_path),
         }
     }
 
@@ -121,9 +126,9 @@ impl Ring {
 
     pub(super) fn open_preferences(&self) {
         let weak = self.weak();
-        prefs::show(&self.0.window, self.0.settings.borrow().clone(), move |s| {
+        prefs::show(&self.0.window, Settings::load(), move |change| {
+            let s = Settings::modify(change);
             if let Some(i) = weak.upgrade() {
-                s.save();
                 i.settings.replace(s);
             }
         });

@@ -9,6 +9,7 @@ use std::process::Stdio;
 
 use super::{Job, Reporter, WResult, command, ensure_output};
 use crate::format::{Family, Format};
+use crate::options::Options;
 use crate::protocol::WorkerError;
 use crate::tools::Tool;
 
@@ -27,6 +28,24 @@ pub(crate) struct Stream {
 pub(crate) struct Probe {
     pub duration: Option<f64>,
     pub streams: Vec<Stream>,
+    /// Metadata keys, in the file or any stream, that hold a location
+    /// (such as QuickTime's `com.apple.quicktime.location.ISO6709`).
+    pub location_keys: Vec<String>,
+}
+
+/// Whether a metadata key holds a place on Earth.
+fn is_location_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.contains("location") || k.contains("gps")
+}
+
+/// Keys of a `tags` object that hold a location.
+fn location_keys_in(tags: Option<&serde_json::Value>) -> impl Iterator<Item = String> + '_ {
+    tags.and_then(|t| t.as_object())
+        .into_iter()
+        .flat_map(|o| o.keys())
+        .filter(|k| is_location_key(k))
+        .cloned()
 }
 
 impl Probe {
@@ -68,6 +87,12 @@ pub(crate) fn parse_probe(json: &str) -> Option<Probe> {
         .and_then(|d| d.as_str())
         .and_then(|d| d.parse::<f64>().ok())
         .filter(|d| d.is_finite() && *d > 0.0);
+    let mut location_keys: Vec<String> = location_keys_in(v.pointer("/format/tags")).collect();
+    for s in v.get("streams")?.as_array()? {
+        location_keys.extend(location_keys_in(s.get("tags")));
+    }
+    location_keys.sort();
+    location_keys.dedup();
     let streams = v
         .get("streams")?
         .as_array()?
@@ -93,7 +118,11 @@ pub(crate) fn parse_probe(json: &str) -> Option<Probe> {
             })
         })
         .collect();
-    Some(Probe { duration, streams })
+    Some(Probe {
+        duration,
+        streams,
+        location_keys,
+    })
 }
 
 /// Runs ffprobe on `input`.
@@ -145,7 +174,9 @@ pub(crate) fn plan_args(
     to: Format,
     p: &Probe,
     enc: &HashSet<String>,
+    options: Options,
 ) -> WResult<Vec<String>> {
+    let q = options.quality;
     let has = |e: &str| enc.contains(e);
     let mut a: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(|s| (*s).to_owned()));
@@ -180,7 +211,7 @@ pub(crate) fn plan_args(
                         "-c:v",
                         "libvpx-vp9",
                         "-crf",
-                        "32",
+                        q.vp9_crf(),
                         "-b:v",
                         "0",
                         "-row-mt",
@@ -191,16 +222,17 @@ pub(crate) fn plan_args(
                         "4",
                     ]);
                 } else if has("libvpx") {
-                    push(&["-c:v", "libvpx", "-crf", "10", "-b:v", "2M"]);
+                    let (crf, rate) = q.vp8();
+                    push(&["-c:v", "libvpx", "-crf", crf, "-b:v", rate]);
                 } else {
                     return Err(WorkerError::Missing(Tool::Ffmpeg));
                 }
                 push(&["-pix_fmt", "yuv420p"]);
             } else {
                 if has("libx264") {
-                    push(&["-c:v", "libx264", "-preset", "medium", "-crf", "20"]);
+                    push(&["-c:v", "libx264", "-preset", "medium", "-crf", q.x264_crf()]);
                 } else if has("libopenh264") {
-                    push(&["-c:v", "libopenh264", "-b:v", "8M"]);
+                    push(&["-c:v", "libopenh264", "-b:v", q.openh264_rate()]);
                 } else {
                     return Err(WorkerError::Missing(Tool::Ffmpeg));
                 }
@@ -299,6 +331,14 @@ pub(crate) fn plan_args(
         _ => return Err(WorkerError::Unsupported),
     }
     a.extend(["-map_metadata", "0"].map(String::from));
+    if !options.keep_location {
+        // Titles, dates and the like are kept; places are not. An empty
+        // value removes the key, in the file and in every stream.
+        for key in &p.location_keys {
+            a.extend(["-metadata".into(), format!("{key}=")]);
+            a.extend(["-metadata:s".into(), format!("{key}=")]);
+        }
+    }
     Ok(a)
 }
 
@@ -328,7 +368,7 @@ pub(crate) fn input_args(from: Format) -> &'static [&'static str] {
 pub fn convert(job: &Job, rep: &mut dyn Reporter) -> WResult {
     let p = probe_file(&job.input)?;
     let enc = encoders()?;
-    let args = plan_args(job.from, job.to, &p, &enc)?;
+    let args = plan_args(job.from, job.to, &p, &enc, job.options)?;
     let out = job.result_file();
     let mut child = command(Tool::Ffmpeg)?
         .args([
@@ -414,11 +454,18 @@ mod tests {
     fn copies_compatible_streams() {
         let p = Probe {
             duration: None,
+            location_keys: Vec::new(),
             streams: vec![s(0, "video", "h264"), s(1, "audio", "aac")],
         };
-        let a = plan_args(Format::Mkv, Format::Mp4, &p, &all_encoders())
-            .unwrap()
-            .join(" ");
+        let a = plan_args(
+            Format::Mkv,
+            Format::Mp4,
+            &p,
+            &all_encoders(),
+            Options::default(),
+        )
+        .unwrap()
+        .join(" ");
         assert!(a.contains("-c:v copy") && a.contains("-c:a copy"), "{a}");
     }
 
@@ -426,11 +473,18 @@ mod tests {
     fn re_encodes_for_webm() {
         let p = Probe {
             duration: None,
+            location_keys: Vec::new(),
             streams: vec![s(0, "video", "h264"), s(1, "audio", "aac")],
         };
-        let a = plan_args(Format::Mp4, Format::Webm, &p, &all_encoders())
-            .unwrap()
-            .join(" ");
+        let a = plan_args(
+            Format::Mp4,
+            Format::Webm,
+            &p,
+            &all_encoders(),
+            Options::default(),
+        )
+        .unwrap()
+        .join(" ");
         assert!(a.contains("libvpx-vp9") && a.contains("libopus"), "{a}");
     }
 
@@ -438,11 +492,12 @@ mod tests {
     fn missing_encoder_is_reported() {
         let p = Probe {
             duration: None,
+            location_keys: Vec::new(),
             streams: vec![s(0, "video", "vp9")],
         };
         let none = HashSet::new();
         assert_eq!(
-            plan_args(Format::Webm, Format::Mp4, &p, &none),
+            plan_args(Format::Webm, Format::Mp4, &p, &none, Options::default()),
             Err(WorkerError::Missing(Tool::Ffmpeg))
         );
     }
@@ -458,10 +513,17 @@ mod tests {
     fn audio_from_silent_video_is_refused() {
         let p = Probe {
             duration: None,
+            location_keys: Vec::new(),
             streams: vec![s(0, "video", "h264")],
         };
         assert_eq!(
-            plan_args(Format::Mp4, Format::Mp3, &p, &all_encoders()),
+            plan_args(
+                Format::Mp4,
+                Format::Mp3,
+                &p,
+                &all_encoders(),
+                Options::default()
+            ),
             Err(WorkerError::NoAudio)
         );
     }
@@ -472,15 +534,103 @@ mod tests {
         cover.attached_pic = true;
         let p = Probe {
             duration: None,
+            location_keys: Vec::new(),
             streams: vec![s(0, "audio", "flac"), cover],
         };
-        let a = plan_args(Format::Flac, Format::Mp3, &p, &all_encoders())
-            .unwrap()
-            .join(" ");
+        let a = plan_args(
+            Format::Flac,
+            Format::Mp3,
+            &p,
+            &all_encoders(),
+            Options::default(),
+        )
+        .unwrap()
+        .join(" ");
         assert!(
             a.contains("-map 0:1") && a.contains("attached_pic") && a.contains("libmp3lame"),
             "{a}"
         );
+    }
+
+    #[test]
+    fn location_is_removed_unless_kept() {
+        let json = r#"{"format":{"duration":"2.0","tags":{"title":"Beach",
+            "location":"+52.37+004.89/","com.apple.quicktime.location.ISO6709":"+52.37+004.89+001.0/"}},
+            "streams":[{"index":0,"codec_type":"video","codec_name":"h264",
+            "tags":{"language":"und","location-eng":"+52.37+004.89/"}}]}"#;
+        let p = parse_probe(json).unwrap();
+        assert_eq!(
+            p.location_keys,
+            vec![
+                "com.apple.quicktime.location.ISO6709",
+                "location",
+                "location-eng"
+            ]
+        );
+        let args = plan_args(
+            Format::Mov,
+            Format::Mkv,
+            &p,
+            &all_encoders(),
+            Options::default(),
+        )
+        .unwrap();
+        let line = args.join(" ");
+        for key in &p.location_keys {
+            assert!(line.contains(&format!("-metadata {key}= ")), "{line}");
+            assert!(line.contains(&format!("-metadata:s {key}=")), "{line}");
+        }
+        // Everything else (title, language) is still copied.
+        assert!(line.contains("-map_metadata 0"), "{line}");
+        assert!(!line.contains("title="), "{line}");
+        // Kept on request.
+        let keep = Options {
+            keep_location: true,
+            ..Options::default()
+        };
+        let line = plan_args(Format::Mov, Format::Mkv, &p, &all_encoders(), keep)
+            .unwrap()
+            .join(" ");
+        assert!(!line.contains("location"), "{line}");
+    }
+
+    #[test]
+    fn quality_sets_the_encoder() {
+        use crate::options::Quality;
+        let p = Probe {
+            duration: None,
+            location_keys: Vec::new(),
+            streams: vec![s(0, "video", "vp9")],
+        };
+        let crf = |quality| {
+            let o = Options {
+                quality,
+                keep_location: false,
+            };
+            plan_args(Format::Webm, Format::Mp4, &p, &all_encoders(), o)
+                .unwrap()
+                .join(" ")
+        };
+        assert!(crf(Quality::Smaller).contains("-crf 26"));
+        assert!(crf(Quality::Balanced).contains("-crf 20"));
+        assert!(crf(Quality::Best).contains("-crf 16"));
+        let p = Probe {
+            streams: vec![s(0, "video", "h264")],
+            ..p
+        };
+        let webm = plan_args(
+            Format::Mp4,
+            Format::Webm,
+            &p,
+            &all_encoders(),
+            Options {
+                quality: Quality::Best,
+                keep_location: false,
+            },
+        )
+        .unwrap()
+        .join(" ");
+        assert!(webm.contains("libvpx-vp9 -crf 24"), "{webm}");
     }
 
     #[test]

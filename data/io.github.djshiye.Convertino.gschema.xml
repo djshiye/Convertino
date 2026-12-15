@@ -26,7 +26,7 @@
     </key>
     <key name="strip-location" type="b">
       <default>true</default>
-      <summary>Remove location from photos</summary>
+      <summary>Remove location from photos and videos</summary>
     </key>
     <key name="quality" enum="io.github.djshiye.Convertino.Quality">
       <default>'balanced'</default>

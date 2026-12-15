@@ -37,6 +37,9 @@ enum Msg {
     Finished {
         index: usize,
         result: Result<Outcome, ConvertError>,
+        /// Saved in Downloads because the original's folder can't be
+        /// written (such as a Flatpak document-portal folder).
+        moved: bool,
     },
     AllDone,
 }
@@ -80,6 +83,10 @@ struct State {
     outputs: Vec<Outcome>,
     failures: Vec<(String, ConvertError)>,
     folder: Option<PathBuf>,
+    /// Results of this run saved in Downloads instead of next to the original.
+    moved: usize,
+    /// Loads in flight: a slow detection of earlier files is ignored.
+    loads: model::Loads,
     last_announced: Option<(u32, Instant)>,
     error_details: String,
     /// "Copy a file in Files first" is showing on the hub.
@@ -234,6 +241,12 @@ impl Ring {
     /// True while a conversion runs.
     pub fn is_busy(&self) -> bool {
         self.phase_is(|p| matches!(p, Phase::Converting { .. }))
+    }
+
+    /// True while the ring holds work the person hasn't seen: a running
+    /// conversion, or a result that arrived while it was hidden.
+    pub fn holds_work(&self) -> bool {
+        self.phase_is(model::holds_work)
     }
 
     #[cfg(feature = "screenshots")]

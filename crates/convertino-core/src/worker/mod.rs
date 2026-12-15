@@ -48,6 +48,8 @@ pub struct Job {
     /// Human title for the result (the cleaned source file name), used where
     /// formats carry a title or name inner files.
     pub title: String,
+    /// Quality and location choices from Preferences.
+    pub options: crate::options::Options,
 }
 
 impl Job {

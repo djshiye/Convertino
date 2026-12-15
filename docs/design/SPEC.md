@@ -564,8 +564,16 @@ Inputs: PNG, JPEG, WebP, AVIF, GIF, BMP, TIFF, HEIC/HEIF (read only), SVG
 
 The input's own format is a notch, so a PNG shows 7 wedges and a notch at
 3 o'clock (mockup 12); HEIC, SVG, ICO and JPEG XL show all 8. SVG is rasterised at its intrinsic size, minimum 1024 px on the long
-edge. EXIF orientation is applied, colour profiles kept, GPS removed when
-"Remove location from photos" is on (default).
+edge. EXIF orientation is applied and colour profiles kept. With "Remove
+location from photos and videos" on (default) no EXIF is written, so no GPS
+position; a JPEG placed in a PDF loses its EXIF and XMP blocks too. With it
+off, the EXIF block (orientation reset to upright) is kept where the target
+can hold it: JPEG, PNG, WebP and AVIF (TIFF, GIF, BMP and ICO
+outputs carry no EXIF). Quality from Preferences sets JPEG, WebP and
+AVIF quality (and JPEG pages from PDF). WebP from a lossless source (PNG,
+GIF, BMP, TIFF, SVG) stays lossless at Balanced and Best, and is lossy at
+Smaller Files; video uses it for the H.264 and VP9
+quality level. Audio bit rates are fixed.
 
 ### 9.2 Audio
 
@@ -769,7 +777,7 @@ R1). The tables above are the slot maps. The rules:
 | Shortcut | Open the ring now | `AdwActionRow`, activatable, opens the ring centred on the window | – |
 | Output | Save converted files in | `AdwComboRow`: Downloads, Next to the Original, Ask Every Time | Downloads |
 | Output | If a file with that name exists | `AdwComboRow`: Keep Both, Ask | Keep Both |
-| Privacy | Remove location from photos | `AdwSwitchRow` | On |
+| Privacy | Remove location from photos and videos | `AdwSwitchRow` | On. For audio and video, every metadata key holding a place (such as QuickTime's `location`) is removed; titles and dates stay |
 | Quality | Image and video quality | `AdwComboRow`: Smaller Files, Balanced, Best Quality | Balanced |
 
 Footer: "Files never leave this computer. Conversions run offline in a
