@@ -57,3 +57,19 @@ fn publishing_errors_are_plain() {
     assert_eq!(folder_suffix(Format::Docx, Format::Markdown), "");
     assert!(limits_for(Format::Mp4).max_input > limits_for(Format::Png).max_input);
 }
+
+#[test]
+fn results_go_beside_the_link_that_was_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let real = d.path().join("Pictures");
+    let desk = d.path().join("Desktop");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(&desk).unwrap();
+    std::fs::write(real.join("x.png"), b"x").unwrap();
+    std::os::unix::fs::symlink(real.join("x.png"), desk.join("link.png")).unwrap();
+    assert_eq!(super::beside(&desk.join("link.png")).unwrap(), desk);
+    assert_eq!(super::beside(&real.join("x.png")).unwrap(), real);
+    // Relative paths are made absolute against the working folder.
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(super::beside(std::path::Path::new("a.png")).unwrap(), cwd);
+}

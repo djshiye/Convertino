@@ -46,9 +46,12 @@ fn keys_text() -> String {
     bound_keys().unwrap_or_else(|| shortcut::label(shortcut::DEFAULT_BINDING))
 }
 
-/// Shows the Preferences dialog over `parent`. `on_change` receives the
-/// new settings after every change.
-pub fn show<F: Fn(Settings) + 'static>(parent: &gtk::Window, current: Settings, on_change: F) {
+/// A change to apply to the stored settings (see `Settings::modify`).
+pub type Change<'a> = &'a dyn Fn(&mut Settings);
+
+/// Shows the Preferences dialog over `parent`. `on_change` receives each
+/// change as it is made, to apply to the stored settings.
+pub fn show<F: Fn(Change<'_>) + 'static>(parent: &gtk::Window, current: Settings, on_change: F) {
     let dialog = adw::PreferencesDialog::new();
     dialog.set_title("Preferences");
     let toast: Rc<dyn Fn(&str)> = Rc::new(glib::clone!(
@@ -69,7 +72,7 @@ pub fn show<F: Fn(Settings) + 'static>(parent: &gtk::Window, current: Settings, 
 
 /// The Preferences page as a normal window, for launching from the app grid
 /// (design spec 10.3).
-pub fn window<F: Fn(Settings) + 'static>(
+pub fn window<F: Fn(Change<'_>) + 'static>(
     app: &adw::Application,
     current: Settings,
     on_change: F,
@@ -103,23 +106,13 @@ pub fn window<F: Fn(Settings) + 'static>(
 
 fn build_page(
     initial: Settings,
-    on_change: Rc<dyn Fn(Settings)>,
+    on_change: Rc<dyn Fn(Change<'_>)>,
     toast: Rc<dyn Fn(&str)>,
     close: Rc<dyn Fn()>,
 ) -> adw::PreferencesPage {
-    let state = Rc::new(RefCell::new(initial.clone()));
-    // Applies a change to the shared settings and reports the result.
-    let update = {
-        let state = state.clone();
-        Rc::new(move |f: &dyn Fn(&mut Settings)| {
-            let snapshot = {
-                let mut s = state.borrow_mut();
-                f(&mut s);
-                s.clone()
-            };
-            on_change(snapshot);
-        })
-    };
+    // Hands each change on as a change, never as a whole copy, so it
+    // can't undo what the ring stored meanwhile.
+    let update = Rc::new(move |f: Change<'_>| on_change(f));
     let page = adw::PreferencesPage::new();
 
     // ----- Shortcut ------------------------------------------------------
@@ -268,7 +261,7 @@ fn build_page(
     let privacy = adw::PreferencesGroup::new();
     privacy.set_title("Privacy");
     let strip = adw::SwitchRow::new();
-    strip.set_title("Remove location from photos");
+    strip.set_title("Remove location from photos and videos");
     strip.set_active(initial.strip_location);
     strip.connect_active_notify({
         let update = update.clone();

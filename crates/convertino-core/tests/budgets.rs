@@ -59,6 +59,7 @@ fn convert(eng: &Engine, input: &Path, to: Format, out: &Path) {
         to,
         folder: Some(out.to_path_buf()),
         replace: true,
+        options: Default::default(),
     };
     eng.convert(&req, &mut |_| {}, &CancelToken::new())
         .unwrap_or_else(|e| panic!("{input:?} -> {to:?}: {e:?}"));

@@ -26,8 +26,6 @@ pub(crate) const MAX_PAGES: usize = 5000;
 const MAX_PIXELS: f32 = 64_000_000.0;
 /// Longest side of one rendered page, in pixels.
 const MAX_SIDE: f32 = 20_000.0;
-/// JPEG quality for page pictures.
-const JPEG_QUALITY: u8 = 92;
 
 /// Opens a PDF held in memory. A PDF locked with a password that is not
 /// empty is refused as protected; anything unreadable counts as damaged.
@@ -111,7 +109,7 @@ pub(crate) fn first_page(path: &Path, side: u32) -> WResult<RgbImage> {
     )
 }
 
-fn encode(img: &RgbImage, to: Format, out: &mut impl Write) -> WResult {
+fn encode(img: &RgbImage, to: Format, jpeg_quality: u8, out: &mut impl Write) -> WResult {
     let (w, h) = img.dimensions();
     let done = match to {
         // Pages are mostly flat white, so fast compression keeps files small
@@ -122,17 +120,17 @@ fn encode(img: &RgbImage, to: Format, out: &mut impl Write) -> WResult {
             image::codecs::png::FilterType::Adaptive,
         )
         .write_image(img.as_raw(), w, h, ExtendedColorType::Rgb8),
-        Format::Jpeg => image::codecs::jpeg::JpegEncoder::new_with_quality(out, JPEG_QUALITY)
+        Format::Jpeg => image::codecs::jpeg::JpegEncoder::new_with_quality(out, jpeg_quality)
             .write_image(img.as_raw(), w, h, ExtendedColorType::Rgb8),
         _ => return Err(WorkerError::Unsupported),
     };
     done.map_err(|_| WorkerError::Failed)
 }
 
-fn write_page(img: &RgbImage, to: Format, path: &Path) -> WResult {
+fn write_page(img: &RgbImage, to: Format, jpeg_quality: u8, path: &Path) -> WResult {
     let file = std::fs::File::create(path).map_err(|_| WorkerError::Failed)?;
     let mut out = std::io::BufWriter::new(file);
-    encode(img, to, &mut out)?;
+    encode(img, to, jpeg_quality, &mut out)?;
     out.flush().map_err(|_| WorkerError::Failed)
 }
 
@@ -163,7 +161,7 @@ pub fn to_images(job: &Job, rep: &mut dyn Reporter) -> WResult {
             )),
             None => job.result_file(),
         };
-        write_page(&img, job.to, &path)?;
+        write_page(&img, job.to, job.options.quality.jpeg(), &path)?;
         rep.progress((i + 1) as f32 / count as f32 * 0.95);
     }
     Ok(())

@@ -99,6 +99,7 @@ pub fn probe(c: Capability, scratch: &Path) -> WResult {
         input,
         out_dir: out.clone(),
         title: "Sample".into(),
+        options: crate::options::Options::default(),
     };
     run(&job, &mut Quiet)?;
     let file = out.join(format!("{RESULT_NAME}.{}", to.extension()));

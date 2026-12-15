@@ -30,6 +30,7 @@ fn convert(dir: &Path, from: Format, to: Format, input: &Path) -> WResult<PathBu
         input: input.to_owned(),
         out_dir: out,
         title: "Sample: \"one\"".into(),
+        options: crate::options::Options::default(),
     };
     run(&job, &mut Quiet(Vec::new()))?;
     let file = job.result_file();
@@ -292,6 +293,7 @@ fn helpers() {
         input: src,
         out_dir: d.path().into(),
         title: String::new(),
+        options: crate::options::Options::default(),
     };
     assert_eq!(
         run(&job, &mut Quiet(Vec::new())),
@@ -348,6 +350,7 @@ fn rust_path_converts_every_document_and_table_pair() {
                 input: input.clone(),
                 out_dir: out,
                 title: "Sample".into(),
+                options: crate::options::Options::default(),
             };
             let r = match crate::plan::recipe(from, to).unwrap() {
                 Recipe::Document => document::convert(&job),

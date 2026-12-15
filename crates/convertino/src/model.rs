@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use convertino_core::{Family, Format, Target};
+use convertino_core::{ConvertError, Family, Format, Target};
 
 /// The ring's states (design spec section 4).
 #[derive(Debug, Clone, PartialEq)]
@@ -152,7 +152,8 @@ pub fn human_size(bytes: u64) -> String {
     }
     let mut v = bytes as f64 / 1000.0;
     let mut unit = 0;
-    while v >= 1000.0 && unit < UNITS.len() - 1 {
+    // 999.95 KB would print as "1000 KB": count it as the next unit.
+    while v >= 999.5 && unit < UNITS.len() - 1 {
         v /= 1000.0;
         unit += 1;
     }
@@ -252,6 +253,71 @@ pub fn saved_in(folder: &Path, downloads: Option<&Path>) -> String {
     }
 }
 
+/// How a run of conversions ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// Every file converted.
+    Success,
+    /// Cancelled; `saved` files were converted before that and are kept.
+    Cancelled {
+        /// Files saved before the cancel.
+        saved: usize,
+    },
+    /// At least one file failed.
+    Failed,
+}
+
+/// Works out how a run ended. A cancel counts even when it landed between
+/// two files, where no file reports it as its own error.
+pub fn run_end(saved: usize, failures: &[ConvertError], cancel_asked: bool) -> End {
+    if cancel_asked || failures.contains(&ConvertError::Cancelled) {
+        End::Cancelled { saved }
+    } else if failures.is_empty() {
+        End::Success
+    } else {
+        End::Failed
+    }
+}
+
+/// The toast after a cancel: "Conversion cancelled", and how many files
+/// were already saved, since those stay.
+pub fn cancelled_note(saved: usize, total: usize) -> String {
+    match saved {
+        0 => "Conversion cancelled".to_owned(),
+        1 if total > 1 => format!("Conversion cancelled. 1 of {total} files was saved"),
+        n => format!("Conversion cancelled. {n} of {total} files were saved"),
+    }
+}
+
+/// The folder every result is in, or `None` when they went to different
+/// folders (next to originals that are in different places).
+pub fn common_folder<'a>(outputs: impl IntoIterator<Item = &'a Path>) -> Option<PathBuf> {
+    let mut folders = outputs.into_iter().map(Path::parent);
+    let first = folders.next()??;
+    folders
+        .all(|f| f == Some(first))
+        .then(|| first.to_path_buf())
+}
+
+/// Where several results went, in words.
+pub fn saved_in_many(folder: Option<&Path>, downloads: Option<&Path>) -> String {
+    match folder {
+        Some(f) => saved_in(f, downloads),
+        None => "Saved next to the originals".to_owned(),
+    }
+}
+
+/// Whether the ring holds something the person hasn't seen yet, so the app
+/// must not drop to the light resident (which starts with an empty ring):
+/// a running conversion, or a result or error that arrived while the ring
+/// was hidden (hiding a seen result clears it).
+pub fn holds_work(phase: &Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Converting { .. } | Phase::Success | Phase::Error
+    )
+}
+
 /// The hub's tooltip: the full name of the one loaded file while its
 /// formats are shown (a long name is cut short in the hub), and none in
 /// every other state, so no earlier file's name lingers.
@@ -316,6 +382,10 @@ mod tests {
         assert_eq!(human_size(4_200_000), "4.2 MB");
         assert_eq!(human_size(312_000), "312 KB");
         assert_eq!(human_size(1_100_000_000), "1.1 GB");
+        // Never "1000 KB": rounding up crosses into the next unit.
+        assert_eq!(human_size(999_499), "999 KB");
+        assert_eq!(human_size(999_950), "1.0 MB");
+        assert_eq!(human_size(999_999_999), "1.0 GB");
     }
 
     #[test]
@@ -372,6 +442,65 @@ mod tests {
             saved_in(Path::new("/home/u/Projects"), Some(dl)),
             "Saved in Projects"
         );
+    }
+
+    #[test]
+    fn runs_end_truthfully() {
+        use ConvertError::{Cancelled, Failed};
+        assert_eq!(run_end(3, &[], false), End::Success);
+        assert_eq!(run_end(2, &[Failed], false), End::Failed);
+        // Cancelled during a file: that file reports it.
+        assert_eq!(run_end(1, &[Cancelled], true), End::Cancelled { saved: 1 });
+        // Cancelled between two files: nothing reports it, but it was asked.
+        assert_eq!(run_end(1, &[], true), End::Cancelled { saved: 1 });
+        assert_eq!(
+            run_end(0, &[Failed, Cancelled], true),
+            End::Cancelled { saved: 0 }
+        );
+        assert_eq!(cancelled_note(0, 1), "Conversion cancelled");
+        assert_eq!(cancelled_note(0, 4), "Conversion cancelled");
+        assert_eq!(
+            cancelled_note(1, 4),
+            "Conversion cancelled. 1 of 4 files was saved"
+        );
+        assert_eq!(
+            cancelled_note(3, 4),
+            "Conversion cancelled. 3 of 4 files were saved"
+        );
+    }
+
+    #[test]
+    fn many_results_name_their_folder_only_if_shared() {
+        let dl = Path::new("/home/u/Downloads");
+        let same = [
+            PathBuf::from("/home/u/Downloads/a.png"),
+            PathBuf::from("/home/u/Downloads/b.png"),
+        ];
+        let f = common_folder(same.iter().map(PathBuf::as_path));
+        assert_eq!(f.as_deref(), Some(dl));
+        assert_eq!(saved_in_many(f.as_deref(), Some(dl)), "Saved in Downloads");
+        let mixed = [
+            PathBuf::from("/home/u/Pictures/a.png"),
+            PathBuf::from("/home/u/Desktop/b.png"),
+        ];
+        let f = common_folder(mixed.iter().map(PathBuf::as_path));
+        assert_eq!(f, None);
+        assert_eq!(saved_in_many(None, Some(dl)), "Saved next to the originals");
+        assert_eq!(common_folder(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn unseen_work_keeps_the_app_full() {
+        assert!(holds_work(&Phase::Converting {
+            target: Format::Png,
+            progress: None,
+            current: 1
+        }));
+        assert!(holds_work(&Phase::Success));
+        assert!(holds_work(&Phase::Error));
+        for p in [Phase::Idle, Phase::DragOver, Phase::Menu] {
+            assert!(!holds_work(&p), "{p:?}");
+        }
     }
 
     #[test]
