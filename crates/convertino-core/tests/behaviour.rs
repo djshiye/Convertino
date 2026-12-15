@@ -314,7 +314,10 @@ fn long_names_in_other_scripts_still_convert() {
     let stem = "季度销售报告".repeat(12);
     let book = dir.path().join(format!("{stem}.xlsx"));
     let mut wb = rust_xlsxwriter::Workbook::new();
-    for name in ["第一季度销售数据汇总表格明细", "第二季度销售数据汇总表格明细"] {
+    for name in [
+        "第一季度销售数据汇总表格明细",
+        "第二季度销售数据汇总表格明细",
+    ] {
         wb.add_worksheet()
             .set_name(name)
             .unwrap()

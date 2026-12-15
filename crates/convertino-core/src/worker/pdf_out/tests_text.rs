@@ -108,6 +108,8 @@ fn a_short_header_still_repeats_on_every_page() {
     let Some(pdf) = pdf_of(&d) else { return };
     let pages = page_count(&pdf);
     assert!(pages >= 3, "{pages} pages");
-    let Some(text) = super::tests::extract(&pdf) else { return };
+    let Some(text) = super::tests::extract(&pdf) else {
+        return;
+    };
     assert_eq!(text.matches("HEADING").count(), pages);
 }
