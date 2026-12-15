@@ -88,8 +88,20 @@ struct Eval<'s, 'a> {
     cut: bool,
     /// Column reads and cell look-ups by ranges so far (see [`MAX_VISITS`]).
     visits: u64,
-    /// Sorted indexes for SUMIF and friends, by (range, sum range corner).
-    conds: HashMap<(Pos, Pos, Option<Pos>), CondIndex>,
+    /// Sorted indexes for SUMIF and friends, by the range's first and last
+    /// column and where the sum range sits from its top left.
+    conds: HashMap<SpanKey, Vec<SpanIndex>>,
+}
+
+/// A SUMIF range's first and last column, and where its sum range sits
+/// from its top left.
+type SpanKey = (u32, u32, Option<(i64, i64)>);
+
+/// The sorted index of one column span, over rows `a0..=b0`.
+struct SpanIndex {
+    a0: u32,
+    b0: u32,
+    base: CondIndex,
 }
 
 /// The cells of a SUMIF range sorted by value, with running totals of what
@@ -419,6 +431,16 @@ impl Eval<'_, '_> {
     /// Sum and count of the cells of range `a:b` meeting `cond`, adding the
     /// cells of the range starting at `other` that line up with them, or
     /// the cells themselves.
+    /// Sum and count of the cells of range `a:b` meeting `cond`, adding the
+    /// cells of the range starting at `other` that line up with them, or
+    /// the cells themselves.
+    ///
+    /// Each column span keeps one sorted index of a run of rows. A range
+    /// near it (one that grows or shrinks by a few rows, as `B$1:Bn` does
+    /// from row to row) is answered from that index plus the rows that
+    /// differ; one far from it rebuilds the index. So both a SUMIF on each
+    /// row over a fixed range and one over a growing range take
+    /// near-linear time.
     fn conditional(
         &mut self,
         a: Pos,
@@ -428,28 +450,125 @@ impl Eval<'_, '_> {
     ) -> Option<(f64, usize)> {
         let tl = (a.0.min(b.0), a.1.min(b.1));
         let br = (a.0.max(b.0), a.1.max(b.1));
-        let key = (tl, br, other);
-        if !self.conds.contains_key(&key) {
-            let mut cells = Vec::new();
-            for (pos, v) in self.cells_in(tl, br)? {
-                let add = match other {
-                    Some(o) => {
-                        let at = (o.0 + (pos.0 - tl.0), o.1 + (pos.1 - tl.1));
-                        self.visit()?;
-                        // TRUE and FALSE add nothing, as text doesn't.
-                        if self.sheet.logical.contains(&at) {
-                            Some(0.0)
-                        } else {
-                            self.cell(at)
-                        }
-                    }
-                    None => Some(v),
-                };
-                cells.push((v, add));
+        let delta = other.map(|o| {
+            (
+                i64::from(o.0) - i64::from(tl.0),
+                i64::from(o.1) - i64::from(tl.1),
+            )
+        });
+        let key = (tl.1, br.1, delta);
+        let (r0, r1) = (tl.0, br.0);
+        // The index of this span whose rows differ from these by the fewest
+        // filled cells.
+        let mut best: Option<(usize, usize)> = None;
+        for (i, ix) in self.conds.get(&key).into_iter().flatten().enumerate() {
+            if r0 > ix.b0 || ix.a0 > r1 {
+                continue;
             }
-            self.conds.insert(key, CondIndex::new(cells));
+            let union = self.filled_in(r0.min(ix.a0), r1.max(ix.b0), tl.1, br.1);
+            let both = self.filled_in(r0.max(ix.a0), r1.min(ix.b0), tl.1, br.1);
+            let differ = union - both;
+            let limit = 64 + 2 * (ix.base.keys.len() as f64).sqrt() as usize;
+            if differ <= limit && best.is_none_or(|b| differ < b.1) {
+                best = Some((i, differ));
+            }
         }
-        self.conds.get(&key)?.query(cond)
+        if let Some((i, _)) = best {
+            let ix = self.conds.get(&key)?.get(i)?;
+            let (a0, b0) = (ix.a0, ix.b0);
+            {
+                let (mut sum, mut count) = ix.base.query(cond)?;
+                // Rows to add to the indexed run, and rows to take away.
+                let mut strips = Vec::new();
+                if r0 < a0 {
+                    strips.push((r0, a0 - 1, true));
+                } else if r0 > a0 {
+                    strips.push((a0, r0 - 1, false));
+                }
+                if r1 > b0 {
+                    strips.push((b0 + 1, r1, true));
+                } else if r1 < b0 {
+                    strips.push((r1 + 1, b0, false));
+                }
+                for (from, to, add) in strips {
+                    let (s, n) = self.strip((from, tl.1), (to, br.1), delta, cond)?;
+                    if add {
+                        sum += s;
+                        count += n;
+                    } else {
+                        sum -= s;
+                        count = count.saturating_sub(n);
+                    }
+                }
+                return Some((sum, count));
+            }
+        }
+        let mut cells = Vec::new();
+        for (pos, v) in self.cells_in(tl, br)? {
+            cells.push((v, self.add_of(pos, delta)?));
+        }
+        let base = CondIndex::new(cells);
+        let answer = base.query(cond);
+        // A few runs per span, so formulas that mix ranges (A:A and
+        // A1:A99) don't rebuild each other's index in turn.
+        let list = self.conds.entry(key).or_default();
+        if list.len() >= 4 {
+            list.remove(0);
+        }
+        list.push(SpanIndex {
+            a0: r0,
+            b0: r1,
+            base,
+        });
+        answer
+    }
+
+    /// How many filled cells rows `r0..=r1` of columns `c0..=c1` hold.
+    fn filled_in(&self, r0: u32, r1: u32, c0: u32, c1: u32) -> usize {
+        self.cols
+            .range(c0..=c1)
+            .map(|(_, col)| {
+                let (lo, hi) = col.span(r0, r1);
+                hi - lo
+            })
+            .sum()
+    }
+
+    /// What the cell at `pos` adds: itself, or the cell `delta` away in the
+    /// sum range. The outer `None` is the read budget running out.
+    fn add_of(&mut self, pos: Pos, delta: Option<(i64, i64)>) -> Option<Option<f64>> {
+        let Some((dr, dc)) = delta else {
+            return Some(self.cell(pos));
+        };
+        let at = (
+            u32::try_from(i64::from(pos.0) + dr).ok()?,
+            u32::try_from(i64::from(pos.1) + dc).ok()?,
+        );
+        self.visit()?;
+        // TRUE and FALSE add nothing, as text doesn't.
+        Some(if self.sheet.logical.contains(&at) {
+            Some(0.0)
+        } else {
+            self.cell(at)
+        })
+    }
+
+    /// Sum and count of the cells of `a:b` meeting `cond`.
+    fn strip(
+        &mut self,
+        a: Pos,
+        b: Pos,
+        delta: Option<(i64, i64)>,
+        cond: Cond,
+    ) -> Option<(f64, usize)> {
+        let (mut sum, mut count) = (0.0, 0usize);
+        for (pos, v) in self.cells_in(a, b)? {
+            if cond.holds(v) {
+                sum += self.add_of(pos, delta)??;
+                count += 1;
+            }
+        }
+        Some((sum, count))
     }
 
     fn visit(&mut self) -> Option<()> {
@@ -855,6 +974,16 @@ impl Cond {
         let n: f64 = rest.trim().parse().ok()?;
         n.is_finite().then(|| make(n))
     }
+
+    fn holds(self, v: f64) -> bool {
+        match self {
+            Cond::Eq(n) => v == n,
+            Cond::Lt(n) => v < n,
+            Cond::Le(n) => v <= n,
+            Cond::Gt(n) => v > n,
+            Cond::Ge(n) => v >= n,
+        }
+    }
 }
 
 fn call(name: &str, a: &Agg) -> Option<f64> {
@@ -1224,6 +1353,52 @@ mod tests {
             let k = r % 50;
             let want: u32 = ((k + 1)..50).map(|v| v * 400).sum::<u32>() + 400;
             assert_eq!(m.get(&(r, 1)).copied(), Some(f64::from(want)), "row {r}");
+        }
+    }
+
+    #[test]
+    fn conditions_over_growing_and_shrinking_ranges_are_quick() {
+        // Cn = COUNTIF(B$1:Bn, "<=500") + SUMIF(B$1:Bn, ">k", A$1:An), and
+        // Dn = COUNTIF(Bn:B$20000, k): each range differs from the one above
+        // by a row. Building an index for each used to be quadratic, so the
+        // read budget left rows past 10 000 as formula text.
+        let n = 20_000u32;
+        let mut numbers = HashMap::new();
+        let mut formulas = HashMap::new();
+        for r in 0..n {
+            numbers.insert((r, 0), 1.0);
+            numbers.insert((r, 1), f64::from(r % 1000));
+            let row = r + 1;
+            formulas.insert(
+                (r, 2),
+                format!(
+                    "COUNTIF(B$1:B{row}, \"<=500\") + SUMIF(B$1:B{row}, \">{}\", A$1:A{row})",
+                    r % 7
+                ),
+            );
+            formulas.insert((r, 3), format!("COUNTIF(B{row}:B${n}, {})", r % 1000));
+        }
+        let started = std::time::Instant::now();
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &HashSet::new(),
+        });
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(m.len(), 2 * n as usize);
+        let b = |r: u32| f64::from(r % 1000);
+        for r in [0u32, 1, 9_993, 9_994, 15_000, 19_999] {
+            let rows = 0..=r;
+            let le = rows.clone().filter(|&x| b(x) <= 500.0).count();
+            let gt = rows.filter(|&x| b(x) > f64::from(r % 7)).count();
+            assert_eq!(
+                m.get(&(r, 2)).copied(),
+                Some((le + gt) as f64),
+                "C{}",
+                r + 1
+            );
+            let eq = (r..n).filter(|&x| b(x) == b(r)).count();
+            assert_eq!(m.get(&(r, 3)).copied(), Some(eq as f64), "D{}", r + 1);
         }
     }
 
