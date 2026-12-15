@@ -25,6 +25,7 @@ fn unicode_names_and_collisions_never_overwrite() {
         to: Format::Jpeg,
         folder: None,
         replace: false,
+        options: Default::default(),
     };
     let out = engine()
         .convert(&req, &mut |_| {}, &CancelToken::new())
@@ -56,6 +57,7 @@ fn damaged_and_empty_files_get_clear_errors() {
             to: Format::Jpeg,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -70,6 +72,7 @@ fn damaged_and_empty_files_get_clear_errors() {
             to: Format::Xlsx,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -84,6 +87,7 @@ fn damaged_and_empty_files_get_clear_errors() {
             to: Format::Pdf,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -101,6 +105,7 @@ fn unsupported_pairs_are_refused_before_running() {
             to: Format::Mp3,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -132,6 +137,7 @@ fn read_only_folder_is_reported() {
             to: Format::Jpeg,
             folder: Some(ro),
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -174,6 +180,7 @@ fn cancel_stops_a_long_conversion_and_leaves_nothing() {
             to: Format::Webm,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &cancel,
@@ -203,6 +210,7 @@ fn missing_worker_means_no_sandbox() {
             to: Format::Jpeg,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -225,6 +233,7 @@ fn sandbox_hides_home_and_network() {
                 to: Format::Png,
                 folder: None,
                 replace: false,
+                options: Default::default(),
             },
             &mut |_| {},
             &CancelToken::new(),
@@ -253,6 +262,7 @@ fn twelve_megapixel_jpeg_to_png_is_fast() {
                 to: Format::Png,
                 folder: None,
                 replace: false,
+                options: Default::default(),
             },
             &mut |_| {},
             &CancelToken::new(),
@@ -287,6 +297,7 @@ fn multi_file_results_are_named_folders() {
                 to: Format::Csv,
                 folder: None,
                 replace: false,
+                options: Default::default(),
             },
             &mut |_| {},
             &CancelToken::new(),
@@ -306,6 +317,59 @@ fn multi_file_results_are_named_folders() {
 }
 
 #[test]
+fn long_names_in_other_scripts_still_convert() {
+    // 67 Chinese characters fill a 200-byte name. With a sheet name added,
+    // the CSV files used to pass the 255-byte limit of Linux file names, so
+    // the whole conversion failed.
+    let dir = tempfile::tempdir().unwrap();
+    let stem = "季度销售报告".repeat(12);
+    let book = dir.path().join(format!("{stem}.xlsx"));
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    for name in [
+        "第一季度销售数据汇总表格明细和地区分布统计以及年度对比结果",
+        "第二季度",
+    ] {
+        wb.add_worksheet()
+            .set_name(name)
+            .unwrap()
+            .write_string(0, 0, name)
+            .unwrap();
+    }
+    wb.save(&book).unwrap();
+    let out = engine()
+        .convert(
+            &Request {
+                input: book,
+                to: Format::Csv,
+                folder: None,
+                replace: false,
+                options: Default::default(),
+            },
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(out.is_folder);
+    let mut names: Vec<String> = std::fs::read_dir(&out.output)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2);
+    for (n, sheet) in names.iter().zip([
+        "第一季度销售数据汇总表格明细和地区分布统计以及年度对比结果",
+        "第二季度",
+    ]) {
+        assert!(n.len() <= 255, "{n}");
+        assert!(n.starts_with("季度销售报告"), "{n}");
+        assert!(n.ends_with(&format!(" – {sheet}.csv")), "{n}");
+    }
+    // The title is cut once, so both files start the same way.
+    let title = |n: &str| n.split(" – ").next().unwrap().to_owned();
+    assert_eq!(title(&names[0]), title(&names[1]));
+}
+
+#[test]
 fn scanned_pdf_without_text_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let png = sample_png(dir.path(), "scan.png");
@@ -316,6 +380,7 @@ fn scanned_pdf_without_text_is_refused() {
                 to: Format::Pdf,
                 folder: None,
                 replace: false,
+                options: Default::default(),
             },
             &mut |_| {},
             &CancelToken::new(),
@@ -327,6 +392,7 @@ fn scanned_pdf_without_text_is_refused() {
             to: Format::Docx,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -343,6 +409,7 @@ fn folders_are_refused() {
             to: Format::Pdf,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -380,6 +447,7 @@ fn zip_bombs_are_refused_before_conversion() {
             to: Format::Csv,
             folder: None,
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),
@@ -407,6 +475,7 @@ fn publishes_to_another_file_system_and_keeps_the_source() {
                 to: Format::Jpeg,
                 folder: Some(out.path().to_owned()),
                 replace: false,
+                options: Default::default(),
             },
             &mut |p| last = p,
             &CancelToken::new(),

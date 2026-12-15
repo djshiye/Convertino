@@ -13,6 +13,13 @@ on:
       - "crates/**"
       - ".github/workflows/flatpak.yml"
   workflow_dispatch:
+  # The release workflow calls this one to build the bundle it publishes.
+  workflow_call:
+    inputs:
+      bundle:
+        description: "File name of a single-file bundle to build and upload as an artifact. Empty builds no bundle."
+        type: string
+        default: ""
 
 concurrency:
   group: flatpak-${{ github.ref }}
@@ -65,11 +72,24 @@ jobs:
         with:
           manifest-path: ${{ env.APP_MANIFEST }}
           repo-dir: repo
-          build-bundle: false
-          upload-artifact: false
+          build-bundle: ${{ inputs.bundle != '' }}
+          upload-artifact: ${{ inputs.bundle != '' }}
+          bundle: ${{ inputs.bundle || 'app.flatpak' }}
+          artifact-name: flatpak-bundle
           cache-key: flatpak-${{ hashFiles('build-aux/*.yaml', 'build-aux/cargo-sources.json') }}
 
       - name: Lint the built repository
         run: |
           flatpak run --filesystem="$PWD" --command=flatpak-builder-lint org.flatpak.Builder repo repo > lint-repo.json || true
           python3 -I build-aux/lint-check.py lint-repo.json
+
+      - name: Convert through the built Flatpak
+        # Runs every capability check the app has inside the installed
+        # Flatpak. Each converts a real embedded sample with the Flatpak's
+        # own FFmpeg, libheif and document code, so a missing FFmpeg part
+        # fails here. The worker lists the checks itself, so a new target
+        # is covered without touching this file.
+        run: |
+          flatpak remote-add --no-gpg-verify --if-not-exists local-build repo
+          flatpak install -y --noninteractive local-build io.github.djshiye.Convertino
+          flatpak run --command=/app/libexec/convertino-worker io.github.djshiye.Convertino probe all

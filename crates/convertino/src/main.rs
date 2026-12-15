@@ -119,7 +119,7 @@ fn main() -> glib::ExitCode {
             std::mem::forget(app.hold());
             let drop = resident::IdleDrop::new(app.upcast_ref(), {
                 let ring = ring.clone();
-                move || ring.borrow().as_ref().is_some_and(ring::Ring::is_busy)
+                move || ring.borrow().as_ref().is_some_and(ring::Ring::holds_work)
             });
             app.connect_window_added({
                 let drop = drop.clone();
@@ -173,16 +173,21 @@ fn main() -> glib::ExitCode {
     let home = {
         let prefs_window = prefs_window.clone();
         move |app: &adw::Application| {
-            let mut settings = settings::Settings::load();
-            let first_run = !settings.welcomed;
-            if first_run {
-                settings.welcomed = true;
-                settings.save();
-            }
-            let win = prefs_window
-                .borrow_mut()
-                .get_or_insert_with(|| prefs::window(app, settings, |s| s.save()))
-                .clone();
+            let first_run = !settings::Settings::load().welcomed;
+            let settings = settings::Settings::modify(|s| s.welcomed = true);
+            // A hidden window shows what was stored when it was built, so
+            // build it again from what is stored now.
+            let open = prefs_window.borrow().clone().filter(|w| w.is_visible());
+            let win = open.unwrap_or_else(|| {
+                if let Some(old) = prefs_window.take() {
+                    old.destroy();
+                }
+                let w = prefs::window(app, settings, |change| {
+                    settings::Settings::modify(change);
+                });
+                prefs_window.replace(Some(w.clone()));
+                w
+            });
             win.present();
             if first_run {
                 prefs::welcome(win.upcast_ref(), || {});

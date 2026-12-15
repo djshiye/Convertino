@@ -373,3 +373,29 @@ fn replace_overwrites_only_the_entry() {
     assert_eq!(name, "out (1).png");
     assert!(out.path().join("out.png").is_dir());
 }
+
+#[test]
+fn names_near_the_length_limit_publish() {
+    // A 250-byte name is valid, but the partial file's name adds the marker
+    // and used to pass the 255-byte limit, failing every such publish.
+    let long = format!("{}.csv", "季".repeat(82));
+    assert!(long.len() > 240 && long.len() <= 255);
+    for strategy in [Strategy::Rename, Strategy::Link, Strategy::Create] {
+        let srcdir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mut src = src_file(srcdir.path(), b"data");
+        let dir = OutputDir::open(out.path()).unwrap();
+        let fixed = long.clone();
+        let name = dir
+            .publish_file(
+                &mut src,
+                &move |_| fixed.clone(),
+                &mut Copier::new(4, &mut |_, _| true),
+                strategy,
+            )
+            .unwrap();
+        assert_eq!(name, long);
+        assert_eq!(listing(out.path()), vec![long.clone()], "{strategy:?}");
+        assert_eq!(std::fs::read(out.path().join(&long)).unwrap(), b"data");
+    }
+}

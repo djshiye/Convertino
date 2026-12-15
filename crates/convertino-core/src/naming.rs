@@ -27,20 +27,23 @@ pub fn clean_stem(source: &Path) -> String {
         .collect();
     s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let s = s.trim_start_matches(['.', '-', ' ']);
-    let mut s = s.to_owned();
-    if s.len() > MAX_STEM_BYTES {
-        let mut cut = MAX_STEM_BYTES;
-        while !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        s.truncate(cut);
-        s = s.trim_end().to_owned();
-    }
+    let s = shorten(s, MAX_STEM_BYTES);
     if s.is_empty() {
         "Converted".to_owned()
     } else {
         s
     }
+}
+
+/// `s` cut to at most `max` bytes at a character boundary, without
+/// trailing spaces. Linux file names hold at most 255 bytes, which is only
+/// 85 characters in many scripts.
+pub fn shorten(s: &str, max: usize) -> String {
+    let mut cut = max.min(s.len());
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.get(..cut).unwrap_or_default().trim_end().to_owned()
 }
 
 /// The `n`th candidate name: `stem.ext`, then `stem (1).ext`, `stem (2).ext`, ...
@@ -77,6 +80,14 @@ mod tests {
         let long = format!("{}.txt", "é".repeat(300));
         let s = clean_stem(Path::new(&long));
         assert!(s.len() <= MAX_STEM_BYTES && s.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn shortening_keeps_whole_characters() {
+        assert_eq!(shorten("季度报告", 7), "季度");
+        assert_eq!(shorten("ab cd", 3), "ab");
+        assert_eq!(shorten("abc", 10), "abc");
+        assert_eq!(shorten("é", 1), "");
     }
 
     #[test]

@@ -37,7 +37,7 @@ pub fn encode(img: &DynamicImage) -> Vec<u8> {
 pub fn picture(from: Format, input: &Path) -> WResult<DynamicImage> {
     match from.family() {
         // The usual loader, with its 250-megapixel and allocation limits.
-        Family::Image => pictures::load(from, input).map(|(img, _)| img),
+        Family::Image => pictures::load(from, input).map(|p| p.img),
         Family::Video => frame(input, true),
         Family::Audio => frame(input, false),
         _ if from == Format::Pdf => pdf_page(input),
@@ -78,7 +78,7 @@ fn frame(input: &Path, video: bool) -> WResult<DynamicImage> {
     if !ok.success() {
         return Err(WorkerError::Damaged);
     }
-    pictures::load_raster(&png).map(|(img, _)| img)
+    pictures::load_raster(&png).map(|p| p.img)
 }
 
 /// The first page of a PDF, at most 256 pixels on its longest side.
