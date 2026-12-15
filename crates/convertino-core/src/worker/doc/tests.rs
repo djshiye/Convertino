@@ -143,6 +143,30 @@ fn html_is_cleaned() {
 }
 
 #[test]
+fn links_with_spaces_are_kept() {
+    // Word and web pages often leave spaces in addresses. Such links used
+    // to be dropped, leaving only their text.
+    let html = "<p><a href=\"https://site.example/My Team/a b.docx\">team</a> <a href=\"javascript:x y\">bad</a></p>";
+    let d = read(Format::Html, html.as_bytes(), "T").unwrap();
+    let want = "https://site.example/My%20Team/a%20b.docx";
+    for to in [Format::Markdown, Format::Html, Format::Odt, Format::Docx] {
+        let out = write(to, &d).unwrap();
+        let text = if to == Format::Markdown || to == Format::Html {
+            String::from_utf8(out).unwrap()
+        } else {
+            let part = if to == Format::Odt {
+                "content.xml"
+            } else {
+                "word/_rels/document.xml.rels"
+            };
+            unzip_part(&out, part)
+        };
+        assert!(text.contains(want), "{to:?}: {text}");
+        assert!(!text.contains("javascript"), "{to:?}: {text}");
+    }
+}
+
+#[test]
 fn text_becomes_paragraphs() {
     let d = read(Format::Txt, "one\ntwo\n\nthree\n".as_bytes(), "T").unwrap();
     assert_eq!(kinds(&d), ["p", "p"]);
@@ -547,4 +571,12 @@ fn a_document_keeps_at_most_max_pictures_with_bytes() {
     assert_eq!(pictures(&d).len(), n);
     assert_eq!(payloads(&d).len(), model::MAX_PICTURES);
     assert!(text_of(&d).contains(&format!("p{}", n - 1)));
+}
+
+fn unzip_part(bytes: &[u8], name: &str) -> String {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut s = String::new();
+    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+    s
 }

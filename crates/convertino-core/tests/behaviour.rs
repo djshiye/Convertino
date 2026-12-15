@@ -317,6 +317,58 @@ fn multi_file_results_are_named_folders() {
 }
 
 #[test]
+fn long_names_in_other_scripts_still_convert() {
+    // 67 Chinese characters fill a 200-byte name. With a sheet name added,
+    // the CSV files used to pass the 255-byte limit of Linux file names, so
+    // the whole conversion failed.
+    let dir = tempfile::tempdir().unwrap();
+    let stem = "季度销售报告".repeat(12);
+    let book = dir.path().join(format!("{stem}.xlsx"));
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    for name in [
+        "第一季度销售数据汇总表格明细和地区分布统计以及年度对比结果",
+        "第二季度",
+    ] {
+        wb.add_worksheet()
+            .set_name(name)
+            .unwrap()
+            .write_string(0, 0, name)
+            .unwrap();
+    }
+    wb.save(&book).unwrap();
+    let out = engine()
+        .convert(
+            &Request {
+                input: book,
+                to: Format::Csv,
+                folder: None,
+                replace: false,
+            },
+            &mut |_| {},
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(out.is_folder);
+    let mut names: Vec<String> = std::fs::read_dir(&out.output)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2);
+    for (n, sheet) in names.iter().zip([
+        "第一季度销售数据汇总表格明细和地区分布统计以及年度对比结果",
+        "第二季度",
+    ]) {
+        assert!(n.len() <= 255, "{n}");
+        assert!(n.starts_with("季度销售报告"), "{n}");
+        assert!(n.ends_with(&format!(" – {sheet}.csv")), "{n}");
+    }
+    // The title is cut once, so both files start the same way.
+    let title = |n: &str| n.split(" – ").next().unwrap().to_owned();
+    assert_eq!(title(&names[0]), title(&names[1]));
+}
+
+#[test]
 fn scanned_pdf_without_text_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let png = sample_png(dir.path(), "scan.png");
