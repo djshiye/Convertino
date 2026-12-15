@@ -1,6 +1,6 @@
 //! A small document model with readers and writers, so documents convert
-//! without any outside program: Markdown, HTML, DOCX, ODT and plain text
-//! go in; Markdown, HTML, DOCX, ODT and PDF come out.
+//! without any outside program: Markdown, HTML, DOCX, ODT, EPUB and plain
+//! text go in; Markdown, HTML, DOCX, ODT, PDF and plain text come out.
 //!
 //! Readers are forgiving and bounded: nesting is capped (see
 //! [`model::MAX_DEPTH`]), ZIP parts are capped, nothing is fetched and
@@ -11,6 +11,7 @@ mod docx_parts;
 mod docx_read;
 mod docx_run;
 mod docx_write;
+mod epub_read;
 mod html_read;
 mod html_write;
 mod md_read;
@@ -24,6 +25,7 @@ mod picture;
 mod pkg;
 mod spans;
 mod txt_read;
+mod txt_write;
 mod xml;
 
 pub(crate) use model::{
@@ -48,6 +50,7 @@ pub fn read(from: Format, data: &[u8], title: &str) -> Result<Document, WorkerEr
     Ok(match from {
         Format::Docx => docx_read::read(data, title)?,
         Format::Odt => odt_read::read(data, title)?,
+        Format::Epub => epub_read::read(data, title)?,
         Format::Markdown => md_read::read(&decode_text(data), title),
         Format::Html => html_read::read(&decode_text(data), title)?,
         Format::Txt => txt_read::read(&decode_text(data), title),
@@ -103,6 +106,7 @@ pub fn write(to: Format, doc: &Document) -> Result<Vec<u8>, WorkerError> {
         Format::Pdf => pdf_write::write(doc),
         Format::Markdown => Ok(md_write::write(doc).into_bytes()),
         Format::Html => Ok(html_write::write(doc).into_bytes()),
+        Format::Txt => Ok(txt_write::write(doc).into_bytes()),
         _ => Err(WorkerError::Unsupported),
     }
 }

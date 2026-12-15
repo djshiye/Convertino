@@ -71,23 +71,32 @@ formats! {
     Tiff => "tiff", "tiff", "TIFF", Image, "TIFF image";
     Ico => "ico", "ico", "ICO", Image, "Windows icon";
     Svg => "svg", "svg", "SVG", Image, "SVG drawing";
+    Jxl => "jxl", "jxl", "JPEG XL", Image, "JPEG XL image";
     Mp3 => "mp3", "mp3", "MP3", Audio, "MP3 audio";
     M4a => "m4a", "m4a", "M4A", Audio, "M4A (AAC) audio";
     Ogg => "ogg", "ogg", "OGG", Audio, "Ogg Vorbis audio";
     Opus => "opus", "opus", "Opus", Audio, "Opus audio";
     Flac => "flac", "flac", "FLAC", Audio, "FLAC lossless audio";
     Wav => "wav", "wav", "WAV", Audio, "WAV audio";
+    Aiff => "aiff", "aiff", "AIFF", Audio, "AIFF audio";
+    Wma => "wma", "wma", "WMA", Audio, "Windows Media audio";
     Mp4 => "mp4", "mp4", "MP4", Video, "MP4 video";
     Webm => "webm", "webm", "WebM", Video, "WebM video";
     Mkv => "mkv", "mkv", "MKV", Video, "Matroska video";
     Mov => "mov", "mov", "MOV", Video, "QuickTime video";
     Avi => "avi", "avi", "AVI", Video, "AVI video";
+    Wmv => "wmv", "wmv", "WMV", Video, "Windows Media video";
+    Mpeg => "mpeg", "mpg", "MPEG", Video, "MPEG video";
+    Mts => "mts", "mts", "MTS", Video, "Camcorder (MPEG-TS) video";
+    ThreeGp => "3gp", "3gp", "3GP", Video, "3GP phone video";
+    Flv => "flv", "flv", "FLV", Video, "Flash video";
     Pdf => "pdf", "pdf", "PDF", Document, "PDF document";
     Docx => "docx", "docx", "DOCX", Document, "Word document";
     Odt => "odt", "odt", "ODT", Document, "OpenDocument text";
     Markdown => "markdown", "md", "Markdown", Document, "Markdown text";
     Html => "html", "html", "HTML", Document, "Web page";
     Txt => "txt", "txt", "Text", Document, "Plain text";
+    Epub => "epub", "epub", "EPUB", Document, "EPUB e-book";
     Csv => "csv", "csv", "CSV", Table, "CSV table";
     Xlsx => "xlsx", "xlsx", "XLSX", Table, "Excel workbook";
     Xls => "xls", "xls", "XLS", Table, "Excel 97-2003 workbook";
@@ -114,6 +123,10 @@ impl Format {
             "m4a" | "aac" => Format::M4a,
             "oga" | "ogg" => Format::Ogg,
             "m4v" | "mp4" => Format::Mp4,
+            "aif" | "aifc" | "aiff" => Format::Aiff,
+            "mpg" | "mpeg" | "m2v" | "vob" => Format::Mpeg,
+            "mts" | "m2ts" | "ts" => Format::Mts,
+            "3gp" | "3g2" => Format::ThreeGp,
             other => return Format::ALL.iter().copied().find(|f| f.extension() == other),
         };
         Some(found)
@@ -149,5 +162,8 @@ mod tests {
         assert_eq!(Format::from_extension("JPG"), Some(Format::Jpeg));
         assert_eq!(Format::from_extension("tsv"), Some(Format::Csv));
         assert_eq!(Format::from_extension("exe"), None);
+        assert_eq!(Format::from_extension("M2TS"), Some(Format::Mts));
+        assert_eq!(Format::from_extension("aif"), Some(Format::Aiff));
+        assert_eq!(Format::from_extension("3g2"), Some(Format::ThreeGp));
     }
 }

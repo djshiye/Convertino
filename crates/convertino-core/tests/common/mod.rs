@@ -9,6 +9,8 @@
     clippy::indexing_slicing
 )]
 
+pub mod docs;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -134,6 +136,9 @@ pub fn make_fixtures(dir: &Path) -> Vec<(Format, PathBuf)> {
     )
     .unwrap();
     out.push((Format::Svg, p("drawing.svg")));
+    // JPEG XL: a lossless bare codestream (made with cjxl, kept as a fixture).
+    std::fs::copy(fixture("picture.jxl"), p("picture.jxl")).unwrap();
+    out.push((Format::Jxl, p("picture.jxl")));
 
     // Media: one second of colour bars and a tone.
     let ff = |args: &[&str], name: &str| {
@@ -196,6 +201,42 @@ pub fn make_fixtures(dir: &Path) -> Vec<(Format, PathBuf)> {
             "clip.avi",
             &["-c:v", "mpeg4", "-c:a", "mp3"][..],
         ),
+        (
+            Format::Wmv,
+            "clip.wmv",
+            &["-c:v", "wmv2", "-c:a", "wmav2"][..],
+        ),
+        (
+            Format::Mpeg,
+            "clip.mpg",
+            &["-c:v", "mpeg2video", "-c:a", "mp2"][..],
+        ),
+        (
+            Format::Mts,
+            "clip.m2ts",
+            &[
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-f",
+                "mpegts",
+                "-mpegts_m2ts_mode",
+                "1",
+            ][..],
+        ),
+        (
+            Format::ThreeGp,
+            "clip.3gp",
+            &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"][..],
+        ),
+        (
+            Format::Flv,
+            "clip.flv",
+            &["-c:v", "flv1", "-c:a", "libmp3lame", "-ar", "44100"][..],
+        ),
     ] {
         let mut a = av.to_vec();
         a.extend_from_slice(extra);
@@ -209,6 +250,8 @@ pub fn make_fixtures(dir: &Path) -> Vec<(Format, PathBuf)> {
         (Format::Opus, "tone.opus"),
         (Format::Flac, "tone.flac"),
         (Format::Wav, "tone.wav"),
+        (Format::Aiff, "tone.aiff"),
+        (Format::Wma, "tone.wma"),
     ] {
         ff(&tone, name);
         out.push((f, p(name)));
@@ -223,6 +266,8 @@ pub fn make_fixtures(dir: &Path) -> Vec<(Format, PathBuf)> {
     out.push((Format::Html, p("page.html")));
     std::fs::write(p("plain.txt"), format!("{MARKER}\nZoë\n")).unwrap();
     out.push((Format::Txt, p("plain.txt")));
+    std::fs::write(p("book.epub"), epub(&md)).unwrap();
+    out.push((Format::Epub, p("book.epub")));
     // Word, Writer and PDF files, kept as small fixtures so the tests do not
     // need any office program to build them.
     for name in ["report.docx", "report.odt", "report.pdf"] {
@@ -264,4 +309,33 @@ pub fn sample_png(dir: &Path, name: &str) -> PathBuf {
         .save_with_format(&p, image::ImageFormat::Png)
         .unwrap();
     p
+}
+
+/// A one-chapter EPUB holding `markdown`'s first line as its heading.
+pub fn epub(markdown: &str) -> Vec<u8> {
+    use std::io::Write;
+    let heading = markdown
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("# ");
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        z.start_file("mimetype", stored).unwrap();
+        z.write_all(b"application/epub+zip").unwrap();
+        let opt = zip::write::SimpleFileOptions::default();
+        for (name, data) in [
+            ("META-INF/container.xml", r#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.to_owned()),
+            ("OPS/book.opf", r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#.to_owned()),
+            ("OPS/c.xhtml", format!("<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h1>{heading}</h1><p>Zoë met Łukasz.</p></body></html>")),
+        ] {
+            z.start_file(name, opt).unwrap();
+            z.write_all(data.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    buf.into_inner()
 }

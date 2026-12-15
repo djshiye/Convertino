@@ -175,6 +175,17 @@ struct Open {
 
 /// Reads an HTML document or fragment.
 pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
+    read_with(text, title, &mut |_| None)
+}
+
+/// Reads HTML whose pictures may also come from `resolve`, which gets an
+/// `<img src>` that is not a `data:` address (used for the pictures inside
+/// an EPUB; nothing is ever fetched).
+pub fn read_with(
+    text: &str,
+    title: &str,
+    resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<Document, WorkerError> {
     if nesting(text) > MAX_NESTING {
         return Err(WorkerError::TooLarge);
     }
@@ -293,7 +304,7 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
                             let data = el
                                 .attr("src")
                                 .filter(|_| b.picture_room())
-                                .and_then(data_uri);
+                                .and_then(|src| data_uri(src).or_else(|| resolve(src)));
                             match data {
                                 Some(d) => b.picture(Picture::with_data(alt, d, None)),
                                 None => b.image(alt),

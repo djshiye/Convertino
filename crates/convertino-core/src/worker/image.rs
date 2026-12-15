@@ -45,6 +45,7 @@ pub(crate) fn load(from: Format, input: &Path) -> WResult<Picture> {
     match from {
         Format::Heic | Format::Avif => load_heif(input),
         Format::Svg => load_svg(input).map(|i| (i, None)),
+        Format::Jxl => load_jxl(input),
         _ => load_raster(input),
     }
 }
@@ -68,6 +69,26 @@ pub(crate) fn load_raster(input: &Path) -> WResult<Picture> {
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err(WorkerError::TooLarge);
     }
+    let orientation = decoder.orientation().ok();
+    let icc = decoder.icc_profile().ok().flatten();
+    let mut img = DynamicImage::from_decoder(decoder).map_err(map_image_err)?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    Ok((img, icc))
+}
+
+/// JPEG XL through jxl-oxide (Rust): its decoder plugs into `image`, so
+/// limits, orientation and the colour profile work as for other formats.
+fn load_jxl(input: &Path) -> WResult<Picture> {
+    let file = std::fs::File::open(input).map_err(|_| WorkerError::Failed)?;
+    let mut decoder = jxl_oxide::integration::JxlDecoder::new(std::io::BufReader::new(file))
+        .map_err(|_| WorkerError::Damaged)?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_PIXELS || w > MAX_SIDE || h > MAX_SIDE {
+        return Err(WorkerError::TooLarge);
+    }
+    decoder.set_limits(limits()).map_err(map_image_err)?;
     let orientation = decoder.orientation().ok();
     let icc = decoder.icc_profile().ok().flatten();
     let mut img = DynamicImage::from_decoder(decoder).map_err(map_image_err)?;

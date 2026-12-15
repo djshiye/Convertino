@@ -68,17 +68,21 @@ pub const VIDEO: &[Slot] = &[
 pub const DOCUMENTS: &[Slot] = &[
     slot(Format::Docx, 0.0, 1, "Microsoft Word"),
     slot(Format::Html, 45.0, 2, "Web page"),
-    slot(Format::Markdown, 90.0, 3, "Plain text"),
+    slot(Format::Markdown, 90.0, 3, "For notes"),
     slot(Format::Pdf, 180.0, 4, "Share, print"),
     slot(Format::Odt, 270.0, 5, "Open standard"),
+    slot(Format::Txt, 315.0, 6, "Just the words"),
 ];
 
 /// PDF input (spec 9.4). Slot 3 is PDF itself, so it is always a notch.
+/// Text sits at 10:30 as in the document family; it is the last slot, so
+/// the keys of version 0.1 stay as they were.
 pub const PDF: &[Slot] = &[
     slot(Format::Docx, 0.0, 1, "Text, not layout"),
     slot(Format::Png, 90.0, 2, "One per page"),
     slot(Format::Pdf, 180.0, 3, ""),
     slot(Format::Jpeg, 270.0, 4, "One per page"),
+    slot(Format::Txt, 315.0, 5, "Just the words"),
 ];
 
 /// Spreadsheets (spec 9.5).
@@ -93,11 +97,11 @@ pub const SHEETS: &[Slot] = &[
 pub fn layout(from: Format) -> &'static [Slot] {
     use Format::*;
     match from {
-        Png | Jpeg | Webp | Avif | Heic | Gif | Bmp | Tiff | Ico | Svg => IMAGES,
-        Mp3 | M4a | Ogg | Opus | Flac | Wav => AUDIO,
-        Mp4 | Webm | Mkv | Mov | Avi => VIDEO,
+        Png | Jpeg | Webp | Avif | Heic | Gif | Bmp | Tiff | Ico | Svg | Jxl => IMAGES,
+        Mp3 | M4a | Ogg | Opus | Flac | Wav | Aiff | Wma => AUDIO,
+        Mp4 | Webm | Mkv | Mov | Avi | Wmv | Mpeg | Mts | ThreeGp | Flv => VIDEO,
         Pdf => PDF,
-        Docx | Odt | Markdown | Html | Txt => DOCUMENTS,
+        Docx | Odt | Markdown | Html | Txt | Epub => DOCUMENTS,
         Csv | Xlsx | Xls | Ods => SHEETS,
     }
 }
@@ -335,9 +339,12 @@ mod tests {
         }
     }
 
+    /// What a PDF offers (plan.rs): everything but PDF itself.
+    const PDF_OFFERED: &[Format] = &[Format::Docx, Format::Png, Format::Jpeg, Format::Txt];
+
     #[test]
     fn notches_never_highlight() {
-        let shown = arrange(PDF, &[Format::Docx, Format::Png, Format::Jpeg]);
+        let shown = arrange(PDF, PDF_OFFERED);
         assert_eq!(magnet(&shown, None, 180.0), None);
         assert_eq!(magnet(&shown, None, 95.0), Some(1));
     }
@@ -396,7 +403,7 @@ mod tests {
         f = arrow(&w, f, Arrow::Down, false);
         assert_eq!(f, Some(6));
         // PDF input: ↓ goes to PNG at 3 o'clock (tie with JPEG at 9).
-        let w = angles(PDF, &[Format::Docx, Format::Png, Format::Jpeg]);
+        let w = angles(PDF, PDF_OFFERED);
         assert_eq!(arrow(&w, Some(0), Arrow::Down, true), Some(1));
     }
 

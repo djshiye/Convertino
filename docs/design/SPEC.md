@@ -393,7 +393,7 @@ anything else on the clipboard are never read.
 |---|---|---|---|
 | Window | `dialog` | "Convertino" | Description: "Choose or drop a file to convert it" |
 | Ring | `menu` (Menu states), `group` (Idle) | "Formats for holiday.heic" | |
-| Target wedge | `menu-item` | "JPEG, photos, small" (always includes the second line, even when it isn't drawn) | `aria-keyshortcuts` set to the slot's key (9.8); position counts only the wedges shown, so a DOCX's PDF is "2 of 3" with key "4". Notches are not in the accessible tree. |
+| Target wedge | `menu-item` | "JPEG, photos, small" (always includes the second line, even when it isn't drawn) | `aria-keyshortcuts` set to the slot's key (9.8); position counts only the wedges shown, so a DOCX's PDF is "3 of 5" with key "4". Notches are not in the accessible tree. |
 | Family wedge | `button` | "Choose an image…" | |
 | Hub | `button` (Idle), `img` (Menu) | "Choose a file…" / "holiday.heic, HEIC image, 4.2 MB" | |
 | Progress | `progress-bar` | "Converting to JPEG" | value now/min/max updated |
@@ -548,7 +548,8 @@ tested before it appears in the UI. Pairs from the rubric are all covered.
 ### 9.1 Images
 
 Inputs: PNG, JPEG, WebP, AVIF, GIF, BMP, TIFF, HEIC/HEIF (read only), SVG
-(read only).
+(read only), ICO (read only), JPEG XL (read only, decoded in Rust by
+`jxl-oxide`).
 
 | Key | Slot | Target | Hint | Notes |
 |---|---|---|---|---|
@@ -562,13 +563,13 @@ Inputs: PNG, JPEG, WebP, AVIF, GIF, BMP, TIFF, HEIC/HEIF (read only), SVG
 | 8 | 10:30 | BMP | Legacy apps | |
 
 The input's own format is a notch, so a PNG shows 7 wedges and a notch at
-3 o'clock (mockup 12); HEIC and SVG show all 8. SVG is rasterised at its intrinsic size, minimum 1024 px on the long
+3 o'clock (mockup 12); HEIC, SVG, ICO and JPEG XL show all 8. SVG is rasterised at its intrinsic size, minimum 1024 px on the long
 edge. EXIF orientation is applied, colour profiles kept, GPS removed when
 "Remove location from photos" is on (default).
 
 ### 9.2 Audio
 
-Inputs: MP3, AAC/M4A, OGG/Opus, FLAC, WAV.
+Inputs: MP3, AAC/M4A, OGG/Opus, FLAC, WAV, AIFF, WMA.
 
 | Key | Slot | Target | Hint |
 |---|---|---|---|
@@ -582,7 +583,12 @@ Tags and cover art are kept.
 
 ### 9.3 Video
 
-Inputs: MP4, WebM, MKV, MOV.
+Inputs: MP4 (also M4V), WebM, MKV, MOV, AVI, WMV, MPEG (`.mpg`, `.vob`),
+camcorder and TV transport streams (`.mts`, `.m2ts`, `.ts`, sniffed by their
+sync bytes, so a TypeScript `.ts` file stays text), 3GP and FLV. Containers
+whose packets may lack timestamps (MPEG, transport streams, AVI, FLV, WMV)
+are read with FFmpeg's `+genpts`, so copying their streams into MKV or MP4
+works.
 
 | Key | Slot | Target | Hint |
 |---|---|---|---|
@@ -601,20 +607,37 @@ options popover and in the success state.
 
 ### 9.4 Documents
 
-Text documents (DOCX, ODT, Markdown inputs) share one layout:
+Text documents (DOCX, ODT, Markdown, HTML, plain text and EPUB inputs) share
+one layout:
 
 | Key | Slot | Target | Hint | Offered for |
 |---|---|---|---|---|
-| 1 | 12 o'clock | DOCX | Microsoft Word | ODT, Markdown |
-| 2 | 1:30 | HTML | Web page | Markdown |
-| 3 | 3 o'clock | Markdown | Plain text | DOCX, ODT |
-| 4 | 6 o'clock | PDF | Share, print | DOCX, ODT, Markdown |
-| 5 | 9 o'clock | ODT | LibreOffice | DOCX, Markdown |
+| 1 | 12 o'clock | DOCX | Microsoft Word | ODT, Markdown, HTML, text, EPUB |
+| 2 | 1:30 | HTML | Web page | DOCX, ODT, Markdown, text, EPUB |
+| 3 | 3 o'clock | Markdown | For notes | DOCX, ODT, HTML, text, EPUB |
+| 4 | 6 o'clock | PDF | Share, print | all |
+| 5 | 9 o'clock | ODT | Open standard | DOCX, Markdown, HTML, text, EPUB |
+| 6 | 10:30 | Text | Just the words | DOCX, ODT, Markdown, HTML, EPUB |
 
-So a DOCX shows Markdown, PDF and ODT with notches at 12 and 1:30 (mockup 04),
-and focus starts on PDF.
+So a DOCX shows HTML, Markdown, PDF, ODT and Text with a notch at 12, and
+focus starts on PDF. Slot 6 sits after the existing five, so no key that
+version 0.1 taught changes.
 
-PDF input has its own layout:
+**Plain text** keeps the words and the shape of the page: headings are
+underlined (`===` and `---`), lists keep their bullets and numbers and nest
+by indent, tables are lined up in columns (numbers to the right; a table
+wider than 100 columns becomes one "header: value" group per row), links
+keep their address in brackets, quotes start with `>`, code is indented,
+pictures keep their description as `[Picture: …]`, and footnotes become a
+numbered "Notes" list at the end. UTF-8, `\n` line ends.
+
+**EPUB** books are read chapter by chapter in the book's reading order
+(its spine; non-linear pages are left out). Each chapter starts a new page.
+Pictures come only from inside the book; paths that leave it and web
+addresses are never followed.
+
+PDF input has its own layout. Text takes 10:30, its place in the document
+family; as the last slot it leaves every 0.1 key where it was:
 
 | Key | Slot | Target | Hint |
 |---|---|---|---|
@@ -622,10 +645,28 @@ PDF input has its own layout:
 | 2 | 3 o'clock | PNG | One per page |
 | 3 | 6 o'clock | (PDF: always a notch) | |
 | 4 | 9 o'clock | JPEG | One per page |
+| 5 | 10:30 | Text | Just the words |
 
 PDF → DOCX is labelled **Text, not layout**, because PDFs carry positioned
 text, not document structure. It promises the text in reading order and the
-embedded images, and nothing about layout. The test uses a corpus of 20 real
+embedded images, and nothing about layout. Text comes from the same
+reading of the page. The structure is rebuilt where the page shows it:
+
+- **Headings** are ranked by size: the largest heading size is level 1, the
+  next level 2, and so on.
+- **Lists**: lines that start with a bullet or "1." / "1)" become list items,
+  nested by indent; wrapped lines that hang under an item stay in it.
+- **Tables**: two or more rows whose cells (text split at gaps wider than
+  0.8 em) line up in columns. Wrapped cell text joins its cell, and a
+  left-aligned header joins the right-aligned numbers under it. Prose set in
+  columns is not taken for a table.
+- **Footnote markers** and other raised or lowered digits join their line as
+  superscript or subscript digits (¹, ₂).
+- **Pictures** are placed where they sit on the page.
+- **Page numbers** ("7", "7 / 12", "Page 7 of 12") at the top or bottom edge
+  are dropped, like running headers.
+- **Scripts**: no spaces are put between Chinese, Japanese or Thai glyphs,
+  and right-to-left runs (Arabic, Hebrew) are put back in reading order. The test uses a corpus of 20 real
 PDFs, split by type, and checks every embedded image is present in all of
 them:
 
@@ -708,12 +749,15 @@ R1). The tables above are the slot maps. The rules:
   and PDF is at 6 o'clock in every family that offers it.
 - A target the input can't use, including its own format, leaves a notch
   (5.1). The other wedges never move or resize to fill it, and the gaps in
-  the rim numbers are expected (a DOCX shows 3, 4, 5).
+  the rim numbers are expected (a DOCX shows 2 to 6, a Markdown file 1, 2,
+  4, 5, 6).
 - A wedge's label sits on its slot's compass angle, not at the middle of its
   sector, so a format's label is in the same place for every input even when
   neighbouring slots make the sector uneven (mockups 13 and 14).
 - A slot map is part of the design. A new format gets a free slot in its
-  family; an existing slot never moves, so muscle memory survives updates.
+  family after the last one, so no existing slot or key moves and muscle
+  memory survives updates (Text joined the document and PDF maps this way
+  in 0.2).
 
 ## 10. Preferences and first run
 

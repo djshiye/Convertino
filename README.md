@@ -6,11 +6,14 @@ file lands in Downloads and the original is never touched.
 
 | Kind | Converts between |
 |---|---|
-| Images | JPEG, PNG, WebP, AVIF, HEIC (read), GIF, TIFF, BMP, PDF |
-| Audio | MP3, M4A, Opus, FLAC, WAV (and Ogg in) |
-| Video | MP4, WebM, MKV, MOV (and AVI in); video to GIF, MP3 or M4A |
-| Documents | PDF, DOCX, ODT, Markdown, HTML, plain text |
+| Images | JPEG, PNG, WebP, AVIF, GIF, TIFF, BMP, PDF (and HEIC, JPEG XL, SVG, ICO in) |
+| Audio | MP3, M4A, Opus, FLAC, WAV (and Ogg, AIFF, WMA in) |
+| Video | MP4, WebM, MKV, MOV (and AVI, WMV, MPEG, camcorder MTS/M2TS, 3GP, FLV in); video to GIF, MP3 or M4A |
+| Documents | PDF, DOCX, ODT, Markdown, HTML, plain text (and EPUB books in) |
 | Sheets | CSV, XLSX, XLS (read), ODS |
+
+PDF to Word or plain text rebuilds what the page shows: headings, bulleted
+and numbered lists, tables, footnote markers and pictures in place.
 
 ## Private by design
 
@@ -44,8 +47,8 @@ If none of these can start, nothing runs, and the ring says how to fix it.
 ## Build and install
 
 Needs Rust 1.92+, GTK 4.14+, libadwaita 1.5+, and Bubblewrap or Linux 5.13+ (Landlock). Documents and
-spreadsheets (Markdown, HTML, text, DOCX, ODT, CSV, XLSX, XLS, ODS and PDF
-input and output) are converted by Convertino itself and need only an
+spreadsheets (Markdown, HTML, text, DOCX, ODT, EPUB, CSV, XLSX, XLS, ODS and
+PDF input and output) and JPEG XL pictures are converted by Convertino itself and need only an
 installed font for PDF output. Two outside tools are used when present; a
 format whose tool is missing is simply not offered: FFmpeg (audio, video) and
 libheif (HEIC).

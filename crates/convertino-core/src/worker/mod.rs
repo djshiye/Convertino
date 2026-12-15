@@ -15,6 +15,7 @@ mod ods;
 mod pdf;
 mod pdf_images;
 mod pdf_out;
+mod pdf_structure;
 mod pdf_text;
 pub mod probe;
 pub mod selftest;
@@ -81,7 +82,7 @@ pub fn run(job: &Job, rep: &mut dyn Reporter) -> WResult {
     rep.progress(0.0);
     if matches!(
         job.from,
-        Format::Docx | Format::Odt | Format::Xlsx | Format::Ods
+        Format::Docx | Format::Odt | Format::Xlsx | Format::Ods | Format::Epub
     ) {
         zip_guard(&job.input)?;
     }
@@ -89,7 +90,7 @@ pub fn run(job: &Job, rep: &mut dyn Reporter) -> WResult {
         Recipe::Image => image::convert(job, rep),
         Recipe::ImageToPdf => image::to_pdf(job, rep),
         Recipe::PdfToImage => pdf::to_images(job, rep),
-        Recipe::PdfToDocx => pdf::to_docx(job, rep),
+        Recipe::PdfToText => pdf::to_text(job, rep),
         Recipe::Media => media::convert(job, rep),
         Recipe::Document => document::convert(job),
         Recipe::Table => table::convert(job),

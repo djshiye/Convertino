@@ -35,6 +35,9 @@ pub fn detect(path: &Path) -> Result<Format, ConvertError> {
 /// Detects a format from the first bytes of a file and its extension.
 pub fn detect_bytes(head: &[u8], ext: &str) -> Option<Format> {
     let by_ext = Format::from_extension(ext);
+    if let Some(f) = sniff_extra(head) {
+        return Some(f);
+    }
     if let Some(kind) = infer::get(head)
         && let Some(f) = from_mime(kind.mime_type(), head, by_ext)
     {
@@ -77,6 +80,15 @@ fn from_mime(mime: &str, head: &[u8], by_ext: Option<Format>) -> Option<Format> 
         "video/x-matroska" => Format::Mkv,
         "video/quicktime" => Format::Mov,
         "video/x-msvideo" => Format::Avi,
+        "video/x-m4v" => Format::Mp4,
+        "video/mpeg" => Format::Mpeg,
+        "video/x-flv" => Format::Flv,
+        // ASF holds both; the name tells sound from video.
+        "video/x-ms-wmv" if by_ext == Some(Format::Wma) => Format::Wma,
+        "video/x-ms-wmv" => Format::Wmv,
+        "audio/x-aiff" => Format::Aiff,
+        "image/jxl" => Format::Jxl,
+        "application/epub+zip" => Format::Epub,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Format::Docx,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Format::Xlsx,
         "application/vnd.oasis.opendocument.text" => Format::Odt,
@@ -84,7 +96,7 @@ fn from_mime(mime: &str, head: &[u8], by_ext: Option<Format>) -> Option<Format> 
         "application/vnd.ms-excel" => Format::Xls,
         "application/zip" => match by_ext {
             // Some writers put the OOXML parts in an order `infer` does not expect.
-            Some(f @ (Format::Docx | Format::Xlsx | Format::Odt | Format::Ods)) => f,
+            Some(f @ (Format::Docx | Format::Xlsx | Format::Odt | Format::Ods | Format::Epub)) => f,
             _ => return None,
         },
         "application/x-ole-storage" if by_ext == Some(Format::Xls) => Format::Xls,
@@ -112,6 +124,29 @@ fn text_format(head: &[u8], by_ext: Option<Format>) -> Format {
             }
         }
     }
+}
+
+/// Formats `infer` does not know: MPEG transport streams (camcorder
+/// `.mts`/`.m2ts`, broadcast `.ts`), 3GP phone videos (an MP4 cousin
+/// `infer` would call MP4) and EPUB books.
+fn sniff_extra(head: &[u8]) -> Option<Format> {
+    let at = |i: usize| head.get(i).copied();
+    // 188-byte packets (TS) or 192-byte ones with a time code (M2TS), each
+    // starting with the sync byte 0x47.
+    let ts = |start: usize, step: usize| (0..4).all(|k| at(start + k * step) == Some(0x47));
+    if ts(0, 188) || ts(4, 192) {
+        return Some(Format::Mts);
+    }
+    if head.get(4..8) == Some(b"ftyp")
+        && head.get(8..11).is_some_and(|b| b == b"3gp" || b == b"3g2")
+    {
+        return Some(Format::ThreeGp);
+    }
+    if head.starts_with(b"PK\x03\x04") && head.get(30..58) == Some(b"mimetypeapplication/epub+zip")
+    {
+        return Some(Format::Epub);
+    }
+    None
 }
 
 fn is_ole(head: &[u8]) -> bool {
@@ -181,6 +216,42 @@ mod tests {
             detect_bytes(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0], ""),
             None
         );
+    }
+
+    #[test]
+    fn extra_containers() {
+        let mut ts = vec![0u8; 188 * 4];
+        for k in 0..4 {
+            ts[k * 188] = 0x47;
+        }
+        assert_eq!(detect_bytes(&ts, "ts"), Some(Format::Mts));
+        let mut m2ts = vec![0u8; 192 * 4 + 4];
+        for k in 0..4 {
+            m2ts[4 + k * 192] = 0x47;
+        }
+        assert_eq!(detect_bytes(&m2ts, "m2ts"), Some(Format::Mts));
+        // A TypeScript file named .ts is text, not video.
+        assert_eq!(
+            detect_bytes(b"const a: number = 1;\n", "ts"),
+            Some(Format::Txt)
+        );
+        assert_eq!(
+            detect_bytes(b"\0\0\0\x18ftyp3gp4\0\0\0\0isom3gp4", "3gp"),
+            Some(Format::ThreeGp)
+        );
+        let mut epub = b"PK\x03\x04".to_vec();
+        epub.resize(30, 0);
+        epub.extend_from_slice(b"mimetypeapplication/epub+zip");
+        assert_eq!(detect_bytes(&epub, "zip"), Some(Format::Epub));
+        let asf = [
+            0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0, 0,
+        ];
+        assert_eq!(detect_bytes(&asf, "wma"), Some(Format::Wma));
+        assert_eq!(detect_bytes(&asf, "wmv"), Some(Format::Wmv));
+        assert_eq!(detect_bytes(&asf, ""), Some(Format::Wmv));
+        let aiff = b"FORM\0\0\0\x10AIFFCOMM";
+        assert_eq!(detect_bytes(aiff, ""), Some(Format::Aiff));
+        assert_eq!(detect_bytes(b"\xff\x0a\0\0", "jxl"), Some(Format::Jxl));
     }
 
     #[test]

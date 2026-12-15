@@ -12,9 +12,9 @@
       original is never touched.
     </p>
     <ul>
-      <li>Images: JPEG, PNG, WebP, AVIF, HEIC, GIF, TIFF, BMP and PDF</li>
-      <li>Audio and video: MP3, M4A, Opus, FLAC, WAV, MP4, WebM, MKV and MOV</li>
-      <li>Documents: PDF, DOCX, ODT, Markdown and HTML</li>
+      <li>Images: JPEG, PNG, WebP, AVIF, HEIC, JPEG XL, GIF, TIFF, BMP and PDF</li>
+      <li>Audio and video: MP3, M4A, Opus, FLAC, WAV, MP4, WebM, MKV and MOV, plus AIFF, WMA, WMV, MPEG, camcorder MTS, 3GP and FLV files</li>
+      <li>Documents: PDF, DOCX, ODT, Markdown, HTML, plain text and EPUB books</li>
       <li>Sheets: CSV, XLSX, XLS and ODS</li>
     </ul>
     <p>
