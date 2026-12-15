@@ -89,7 +89,10 @@ struct Node {
     count: usize,
     min: f64,
     max: f64,
+    /// Product of the values other than zero, and how many were zero, so
+    /// a zero wins over an overflow (0 × 1e308 × 1e308 is 0, not NaN).
     product: f64,
+    zeros: usize,
 }
 
 const EMPTY: Node = Node {
@@ -98,6 +101,7 @@ const EMPTY: Node = Node {
     min: f64::INFINITY,
     max: f64::NEG_INFINITY,
     product: 1.0,
+    zeros: 0,
 };
 
 impl Node {
@@ -107,7 +111,8 @@ impl Node {
             count: 1,
             min: v,
             max: v,
-            product: v,
+            product: if v == 0.0 { 1.0 } else { v },
+            zeros: usize::from(v == 0.0),
         }
     }
 
@@ -118,6 +123,7 @@ impl Node {
             min: a.min.min(b.min),
             max: a.max.max(b.max),
             product: a.product * b.product,
+            zeros: a.zeros + b.zeros,
         }
     }
 }
@@ -341,6 +347,7 @@ struct Agg {
     min: f64,
     max: f64,
     product: f64,
+    zeros: usize,
     first: Vec<f64>,
 }
 
@@ -352,6 +359,7 @@ impl Default for Agg {
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
             product: 1.0,
+            zeros: 0,
             first: Vec::new(),
         }
     }
@@ -359,11 +367,7 @@ impl Default for Agg {
 
 impl Agg {
     fn push(&mut self, v: f64) {
-        self.sum += v;
-        self.count += 1;
-        self.min = self.min.min(v);
-        self.max = self.max.max(v);
-        self.product *= v;
+        self.join(Node::of(v));
         if self.first.len() < 3 {
             self.first.push(v);
         }
@@ -375,6 +379,7 @@ impl Agg {
         self.min = self.min.min(n.min);
         self.max = self.max.max(n.max);
         self.product *= n.product;
+        self.zeros += n.zeros;
     }
 
     fn merge(&mut self, o: &Agg) {
@@ -383,6 +388,7 @@ impl Agg {
         self.min = self.min.min(o.min);
         self.max = self.max.max(o.max);
         self.product *= o.product;
+        self.zeros += o.zeros;
         for v in o.first.iter().take(3 - self.first.len().min(3)) {
             self.first.push(*v);
         }
@@ -597,7 +603,7 @@ fn call(name: &str, a: &Agg) -> Option<f64> {
         "MIN" => Some(a.min).filter(|v| v.is_finite()),
         "MAX" => Some(a.max).filter(|v| v.is_finite()),
         "COUNT" => Some(a.count as f64),
-        "PRODUCT" => Some(a.product),
+        "PRODUCT" => Some(if a.zeros > 0 { 0.0 } else { a.product }),
         "ABS" => match few? {
             [x] => Some(x.abs()),
             _ => None,
@@ -809,6 +815,21 @@ mod tests {
         assert_eq!(at(&m, "B7"), None);
         assert_eq!(at(&m, "B8"), None);
         assert_eq!(at(&m, "B9"), Some(3.5));
+    }
+
+    #[test]
+    fn a_zero_wins_over_an_overflowing_product() {
+        let m = run(
+            &[("A1", 0.0), ("A2", 1e200), ("A3", 1e200), ("A4", 2.0)],
+            &[
+                ("B1", "PRODUCT(A1:A3)"),
+                ("B2", "PRODUCT(A2:A3, A1)"),
+                ("B3", "PRODUCT(A4:A4, 3)"),
+            ],
+        );
+        assert_eq!(at(&m, "B1"), Some(0.0));
+        assert_eq!(at(&m, "B2"), Some(0.0));
+        assert_eq!(at(&m, "B3"), Some(6.0));
     }
 
     #[test]
