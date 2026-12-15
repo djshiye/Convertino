@@ -63,7 +63,8 @@ mod imp {
             let corner = graphene::Size::new(r, r);
             let rounded = gsk::RoundedRect::new(rect, corner, corner, corner, corner);
             snapshot.push_rounded_clip(&rounded);
-            snapshot.append_scaled_texture(&texture, gsk::ScalingFilter::Trilinear, &rect);
+            // Same drawing (and filter) as a plain GtkImage, as before.
+            snapshot.append_texture(&texture, &rect);
             snapshot.pop();
             if let Some(edge) = self.edge.get() {
                 let c = gdk::RGBA::new(edge.red(), edge.green(), edge.blue(), EDGE_ALPHA);
