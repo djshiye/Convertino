@@ -3,7 +3,7 @@
 //! starting a new page. Pictures come from inside the book only; links to
 //! anything outside it are never followed.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 
 use super::html_read;
 use super::model::{Block, Document, MAX_PICTURE_BYTES, MAX_PICTURES};
@@ -13,10 +13,19 @@ use crate::protocol::WorkerError;
 /// Most chapters read from one book.
 const MAX_CHAPTERS: usize = 5_000;
 
+/// Most bytes unpacked from one book, chapters and pictures together. A
+/// book past it is refused as too large before it can fill memory.
+const MAX_BOOK_BYTES: u64 = 128 << 20;
+
 type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 
 /// Reads an EPUB 2 or 3 book.
 pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
+    read_within(data, title, MAX_BOOK_BYTES)
+}
+
+/// Reads a book, unpacking at most `budget` bytes of it.
+fn read_within(data: &[u8], title: &str, budget: u64) -> Result<Document, WorkerError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| WorkerError::Damaged)?;
     let opf_path = rootfile(&mut zip)?;
     let opf = part(&mut zip, &opf_path)?.ok_or(WorkerError::Damaged)?;
@@ -26,8 +35,9 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
     }
     let mut blocks: Vec<Block> = Vec::new();
     let mut pictures = 0usize;
+    let mut left = budget.saturating_sub(opf.len() as u64);
     for path in chapters.iter().take(MAX_CHAPTERS) {
-        let Some(html) = part(&mut zip, path)? else {
+        let Some(html) = chapter_text(&mut zip, path, &mut left)? else {
             continue;
         };
         let dir = dir_of(path).to_owned();
@@ -36,7 +46,9 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
                 return None;
             }
             let target = resolve_path(&dir, src)?;
-            let bytes = part_bytes(&mut zip, &target, MAX_PICTURE_BYTES)?;
+            let max = MAX_PICTURE_BYTES.min(usize::try_from(left).unwrap_or(usize::MAX));
+            let bytes = part_bytes(&mut zip, &target, max)?;
+            left = left.saturating_sub(bytes.len() as u64);
             pictures += 1;
             Some(bytes)
         };
@@ -53,6 +65,28 @@ pub fn read(data: &[u8], title: &str) -> Result<Document, WorkerError> {
         title: title.to_owned(),
         blocks,
     })
+}
+
+/// One chapter's text, counted against the book's budget `left`. A chapter
+/// that would overrun it makes the whole book too large.
+fn chapter_text(
+    zip: &mut Zip<'_>,
+    path: &str,
+    left: &mut u64,
+) -> Result<Option<String>, WorkerError> {
+    let Ok(file) = zip.by_name(path) else {
+        return Ok(None);
+    };
+    let limit = (*left).min(super::xml::MAX_PART);
+    let mut buf = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| WorkerError::Damaged)?;
+    if buf.len() as u64 > limit {
+        return Err(WorkerError::TooLarge);
+    }
+    *left -= buf.len() as u64;
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
 /// The package document's path, from `META-INF/container.xml`.
@@ -291,5 +325,14 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(spine(&opf, "").unwrap(), ["big.xhtml"]);
         assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_book_past_its_byte_budget_is_too_large() {
+        let b = book(&png());
+        let whole = b.len() as u64 * 4;
+        assert!(read_within(&b, "Book", whole).is_ok());
+        // The package document fits, the chapters do not.
+        assert_eq!(read_within(&b, "Book", 1_000), Err(WorkerError::TooLarge));
     }
 }

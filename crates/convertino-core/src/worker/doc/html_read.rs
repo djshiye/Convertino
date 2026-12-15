@@ -178,6 +178,56 @@ pub fn read(text: &str, title: &str) -> Result<Document, WorkerError> {
     read_with(text, title, &mut |_| None)
 }
 
+/// XHTML may open with a DOCTYPE that declares its own entities in an
+/// internal subset (`<!DOCTYPE html [<!ENTITY a "...">]>`). An HTML parser
+/// ends the DOCTYPE at the first `>` and shows the rest as text. The whole
+/// DOCTYPE is dropped here, and references to the entities it declared are
+/// dropped too: they are never expanded, so a book can't blow itself up.
+fn without_subset(text: &str) -> std::borrow::Cow<'_, str> {
+    let head = text.get(..text.len().min(4096)).unwrap_or(text);
+    let Some(start) = head.to_ascii_lowercase().find("<!doctype") else {
+        return text.into();
+    };
+    let rest = text.get(start..).unwrap_or_default();
+    let open = rest.find('[');
+    if open.is_none_or(|o| rest.find('>').is_some_and(|g| g < o)) {
+        return text.into();
+    }
+    // The subset ends at the first `]` outside quotes, then `>`.
+    let mut quote: Option<char> = None;
+    let mut close = None;
+    for (i, c) in rest.char_indices().skip_while(|(i, _)| Some(*i) <= open) {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, ']') => {
+                close = rest.get(i..).and_then(|r| r.find('>')).map(|g| i + g);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = close else {
+        return text.into();
+    };
+    let subset = rest.get(..end).unwrap_or_default();
+    let names: Vec<String> = subset
+        .split("<!ENTITY")
+        .skip(1)
+        .filter_map(|d| d.split_whitespace().next())
+        .filter(|n| *n != "%")
+        .map(|n| format!("&{n};"))
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    out.push_str(text.get(..start).unwrap_or_default());
+    out.push_str(rest.get(end + 1..).unwrap_or_default());
+    for n in &names {
+        out = out.replace(n.as_str(), "");
+    }
+    out.into()
+}
+
 /// Reads HTML whose pictures may also come from `resolve`, which gets an
 /// `<img src>` that is not a `data:` address (used for the pictures inside
 /// an EPUB; nothing is ever fetched).
@@ -189,7 +239,8 @@ pub fn read_with(
     if nesting(text) > MAX_NESTING {
         return Err(WorkerError::TooLarge);
     }
-    let html = Html::parse_document(text);
+    let text = without_subset(text);
+    let html = Html::parse_document(&text);
     let mut b = Builder::new();
     // Per open element: what it opened, so closing undoes exactly that.
     let mut open: Vec<Open> = Vec::new();
@@ -372,4 +423,37 @@ pub fn read_with(
         }
     }
     Ok(b.finish(title))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::worker::doc::model::{Block, inline_text};
+
+    fn texts(html: &str) -> Vec<String> {
+        read(html, "t")
+            .unwrap()
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Heading(_, i) | Block::Paragraph(i) => Some(inline_text(i)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_doctype_subset_is_dropped_and_its_entities_never_expanded() {
+        let x = r#"<?xml version="1.0"?><!DOCTYPE html [<!ENTITY a "aaaa"><!ENTITY b "]>&a;&a;">]><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Ch &a;&b;</h1><p>Body &amp; more</p></body></html>"#;
+        assert_eq!(texts(x), ["Ch", "Body & more"]);
+        // An ordinary DOCTYPE is left alone.
+        let plain = "<!DOCTYPE html><html><body><p>Hi</p></body></html>";
+        assert!(matches!(
+            without_subset(plain),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(texts(plain), ["Hi"]);
+    }
 }
