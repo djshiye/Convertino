@@ -65,9 +65,16 @@
     <binary>convertino</binary>
   </provides>
   <releases>
-    <release version="0.1.0" date="2026-12-14">
+    <release version="0.1.0" date="2026-12-15">
       <description>
-        <p>First preview: the ring, the conversion engine and the sandbox.</p>
+        <p>First release: the ring, the conversion engine and the sandbox.</p>
+        <ul>
+          <li>PDFs read back with their tables, lists, headings and footnotes, including Chinese, Japanese, Arabic and Hebrew text</li>
+          <li>New: plain text output, EPUB books, JPEG XL pictures and more audio and video formats</li>
+          <li>Quality and location settings now apply to every conversion, videos included</li>
+          <li>Spreadsheet formulas over whole columns are worked out</li>
+          <li>Clearer results, a sharper preview and honest messages when a batch is cancelled</li>
+        </ul>
       </description>
     </release>
   </releases>
