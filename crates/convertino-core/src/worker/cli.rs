@@ -40,6 +40,9 @@ pub enum Mode {
     },
     /// Check one capability with an embedded sample.
     Probe(Capability),
+    /// Check every capability in turn, one line each on standard error
+    /// (used by the Flatpak build's smoke test).
+    ProbeAll,
     /// A confinement check for the test suite (see `selftest`).
     SelfTest(Vec<OsString>),
 }
@@ -122,6 +125,7 @@ pub fn parse(args: &[OsString]) -> Option<Invocation> {
             from: Format::from_id(text(from)?)?,
             input: input.into(),
         },
+        ("probe", [cap]) if text(cap)? == "all" => Mode::ProbeAll,
         ("probe", [cap]) => Mode::Probe(Capability::from_id(text(cap)?)?),
         ("selftest", rest) if !rest.is_empty() => Mode::SelfTest(rest.to_vec()),
         _ => return None,
@@ -228,6 +232,7 @@ mod tests {
             parse(&os(&["probe", "heic-decode"])).unwrap().mode,
             Mode::Probe(Capability::HeicDecode)
         );
+        assert_eq!(parse(&os(&["probe", "all"])).unwrap().mode, Mode::ProbeAll);
         assert_eq!(
             parse(&os(&["selftest", "read", "/x"])).unwrap().mode,
             Mode::SelfTest(os(&["read", "/x"]))

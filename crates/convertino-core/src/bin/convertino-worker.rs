@@ -70,6 +70,15 @@ fn main() -> ExitCode {
             let r = probe::probe(cap, &std::env::temp_dir());
             finish(&mut rep, r)
         }
+        Mode::ProbeAll => {
+            let mut failed = None;
+            for cap in convertino_core::capability::Capability::all() {
+                let r = probe::probe(cap, &std::env::temp_dir());
+                eprintln!("{:<5} {}", if r.is_ok() { "ok" } else { "FAIL" }, cap.id());
+                failed = failed.or(r.err());
+            }
+            finish(&mut rep, failed.map_or(Ok(()), Err))
+        }
         Mode::SelfTest(args) => {
             let r = selftest::run(&args);
             finish(&mut rep, r)
