@@ -567,7 +567,8 @@ edge. EXIF orientation is applied and colour profiles kept. With "Remove
 location from photos and videos" on (default) no EXIF is written, so no GPS
 position; a JPEG placed in a PDF loses its EXIF and XMP blocks too. With it
 off, the EXIF block (orientation reset to upright) is kept where the target
-can hold it: JPEG, PNG and AVIF. Quality from Preferences sets JPEG, WebP and
+can hold it: JPEG, PNG, WebP and AVIF (TIFF, GIF, BMP and ICO
+outputs carry no EXIF). Quality from Preferences sets JPEG, WebP and
 AVIF quality (and JPEG pages from PDF). WebP from a lossless source (PNG,
 GIF, BMP, TIFF, SVG) stays lossless at Balanced and Best, and is lossy at
 Smaller Files; video uses it for the H.264 and VP9

@@ -206,8 +206,52 @@ fn create(out: &Path) -> WResult<BufWriter<File>> {
         .map_err(|_| WorkerError::Failed)
 }
 
+/// `webp` (as libwebp wrote it) with an EXIF chunk added, in WebP's
+/// extended layout: a VP8X header with the EXIF flag, the picture, then
+/// the EXIF chunk. `None` if `webp` isn't laid out as expected.
+pub(crate) fn webp_with_exif(
+    webp: &[u8],
+    (w, h): (u32, u32),
+    alpha: bool,
+    exif: &[u8],
+) -> Option<Vec<u8>> {
+    const EXIF_FLAG: u8 = 0x08;
+    const ALPHA_FLAG: u8 = 0x10;
+    if webp.get(..4)? != b"RIFF" || webp.get(8..12)? != b"WEBP" {
+        return None;
+    }
+    let chunks = webp.get(12..)?;
+    let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
+    if chunks.get(..4)? == b"VP8X" {
+        // Already extended (lossy with alpha): set the flag.
+        let mut c = chunks.to_vec();
+        *c.get_mut(8)? |= EXIF_FLAG;
+        out.extend_from_slice(&c);
+    } else {
+        if w == 0 || h == 0 || w > 1 << 24 || h > 1 << 24 {
+            return None;
+        }
+        out.extend_from_slice(b"VP8X");
+        out.extend_from_slice(&10u32.to_le_bytes());
+        out.push(EXIF_FLAG | if alpha { ALPHA_FLAG } else { 0 });
+        out.extend_from_slice(&[0, 0, 0]);
+        out.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+        out.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+        out.extend_from_slice(chunks);
+    }
+    out.extend_from_slice(b"EXIF");
+    out.extend_from_slice(&u32::try_from(exif.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(exif);
+    if exif.len() % 2 == 1 {
+        out.push(0);
+    }
+    let size = u32::try_from(out.len() - 8).ok()?.to_le_bytes();
+    out.get_mut(4..8)?.copy_from_slice(&size);
+    Some(out)
+}
+
 /// Encodes `img` as `to` at `out`, at the quality in `options`. EXIF in
-/// `meta` is written where the format can hold it (JPEG, PNG, AVIF).
+/// `meta` is written where the format can hold it (JPEG, PNG, WebP, AVIF).
 pub(crate) fn save(
     img: &DynamicImage,
     meta: Meta<'_>,
@@ -267,7 +311,11 @@ pub(crate) fn save(
             if mem.is_empty() {
                 return Err(WorkerError::Failed);
             }
-            w.write_all(&mem).map_err(fail)?;
+            let alpha = img.color().has_alpha();
+            match exif.and_then(|e| webp_with_exif(&mem, rgba.dimensions(), alpha, e)) {
+                Some(with) => w.write_all(&with).map_err(fail)?,
+                None => w.write_all(&mem).map_err(fail)?,
+            }
         }
         Format::Avif => {
             let rgba = img.to_rgba8();
@@ -443,7 +491,18 @@ pub(crate) fn strip_jpeg_metadata(raw: &[u8]) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
-    out.extend_from_slice(raw.get(i..)?);
+    let rest = raw.get(i..)?;
+    // In the picture data a 0xFF byte is followed by 0x00 (stuffing), a
+    // restart marker or a real marker; progressive files carry several
+    // scans with markers between them. An APP1/APP13 there would slip
+    // through, so such a file is refused (and re-encoded) instead.
+    if rest
+        .windows(2)
+        .any(|m| m == [0xFF, 0xE1] || m == [0xFF, 0xED])
+    {
+        return None;
+    }
+    out.extend_from_slice(rest);
     Some(out)
 }
 
@@ -710,7 +769,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let src = photo(d.path());
         assert!(exif_of(&src).is_some_and(|e| holds_gps(&e)), "fixture");
-        for to in [Format::Png, Format::Jpeg] {
+        for to in [Format::Png, Format::Jpeg, Format::Webp] {
             let j = job(d.path(), &src, to, Options::default());
             convert(&j, &mut Quiet).unwrap();
             let out = j.result_file();
@@ -737,6 +796,34 @@ mod tests {
     }
 
     #[test]
+    fn webp_carries_exif_in_every_layout() {
+        let exif = exif_with_gps();
+        let read = |data: &[u8]| {
+            let mut d = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(data)).unwrap();
+            let exif = d.exif_metadata().unwrap();
+            let img = DynamicImage::from_decoder(d).unwrap();
+            (exif, (img.width(), img.height()))
+        };
+        // Lossless (VP8L), lossy (VP8), and lossy with alpha (VP8X + ALPH).
+        let opaque = image::RgbaImage::from_pixel(5, 3, image::Rgba([10, 200, 30, 255]));
+        let clear = image::RgbaImage::from_pixel(5, 3, image::Rgba([10, 200, 30, 90]));
+        for (img, lossy) in [(&opaque, false), (&opaque, true), (&clear, true)] {
+            let enc = webp::Encoder::from_rgba(img, 5, 3);
+            let mem = if lossy {
+                enc.encode(80.0)
+            } else {
+                enc.encode_lossless()
+            };
+            let alpha = img.pixels().any(|p| p.0[3] < 255);
+            let with = webp_with_exif(&mem, (5, 3), alpha, &exif).unwrap();
+            let (got, dims) = read(&with);
+            assert_eq!(got.as_deref(), Some(exif.as_slice()), "lossy {lossy}");
+            assert_eq!(dims, (5, 3));
+        }
+        assert_eq!(webp_with_exif(b"not webp", (1, 1), false, &exif), None);
+    }
+
+    #[test]
     fn jpeg_in_pdf_loses_its_location() {
         let d = tempfile::tempdir().unwrap();
         let src = photo(d.path());
@@ -754,6 +841,17 @@ mod tests {
         for cut in [2, 3, 10, 30] {
             assert_eq!(strip_jpeg_metadata(&raw[..cut]), None, "{cut}");
         }
+        // An EXIF block after the first scan (as between the scans of a
+        // progressive JPEG) is caught too.
+        let mut late = stripped.clone();
+        let eoi = late.len() - 2;
+        let mut app1 = vec![0xFF, 0xE1, 0x00, 0x0A];
+        app1.extend_from_slice(b"Exif\0\0GP");
+        late.splice(eoi..eoi, app1);
+        assert_eq!(strip_jpeg_metadata(&late), None);
+        let mut iptc = stripped.clone();
+        iptc.splice(eoi..eoi, [0xFF, 0xED, 0x00, 0x04, 0x38, 0x42]);
+        assert_eq!(strip_jpeg_metadata(&iptc), None);
         let mut bad_len = raw.clone();
         bad_len[4] = 0;
         bad_len[5] = 1;

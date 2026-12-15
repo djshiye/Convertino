@@ -83,7 +83,7 @@ fn photo_location_follows_the_preference() {
     let dir = tempfile::tempdir().unwrap();
     let src = gps_photo(dir.path());
     assert!(exif_of(&src).is_some_and(|e| has_gps(&e)), "fixture");
-    for to in [Format::Png, Format::Jpeg, Format::Avif] {
+    for to in [Format::Png, Format::Jpeg, Format::Webp, Format::Avif] {
         if to == Format::Jpeg {
             // JPEG to JPEG is not offered; go through PNG with EXIF kept.
             let png = convert(&src, Format::Png, None, KEEP);
