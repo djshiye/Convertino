@@ -39,7 +39,7 @@ fn inlines<'a>(items: &'a [Inline], out: &mut String, cx: &mut Notes<'a>) {
             }
             Inline::Link { text, url } => match safe_url(url) {
                 Some(u) => {
-                    out.push_str(&format!("<a href=\"{}\">", xml_escape(u)));
+                    out.push_str(&format!("<a href=\"{}\">", xml_escape(&u)));
                     inlines(text, out, cx);
                     out.push_str("</a>");
                 }
