@@ -13,6 +13,13 @@ on:
       - "crates/**"
       - ".github/workflows/flatpak.yml"
   workflow_dispatch:
+  # The release workflow calls this one to build the bundle it publishes.
+  workflow_call:
+    inputs:
+      bundle:
+        description: "File name of a single-file bundle to build and upload as an artifact. Empty builds no bundle."
+        type: string
+        default: ""
 
 concurrency:
   group: flatpak-${{ github.ref }}
@@ -65,8 +72,10 @@ jobs:
         with:
           manifest-path: ${{ env.APP_MANIFEST }}
           repo-dir: repo
-          build-bundle: false
-          upload-artifact: false
+          build-bundle: ${{ inputs.bundle != '' }}
+          upload-artifact: ${{ inputs.bundle != '' }}
+          bundle: ${{ inputs.bundle || 'app.flatpak' }}
+          artifact-name: flatpak-bundle
           cache-key: flatpak-${{ hashFiles('build-aux/*.yaml', 'build-aux/cargo-sources.json') }}
 
       - name: Lint the built repository
