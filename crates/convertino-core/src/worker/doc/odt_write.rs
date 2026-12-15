@@ -179,7 +179,7 @@ impl W {
                     Some(u) => {
                         self.out.push_str(&format!(
                             "<text:a xlink:type=\"simple\" xlink:href=\"{}\" text:style-name=\"Internet_20_link\">",
-                            xml_escape(u)
+                            xml_escape(&u)
                         ));
                         self.inlines(t, bits);
                         self.out.push_str("</text:a>");

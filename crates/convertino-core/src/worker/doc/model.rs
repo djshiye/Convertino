@@ -194,16 +194,26 @@ pub enum Inline {
 
 /// Whether `url` is safe to put in an output file: web, mail or in-page
 /// links only. Anything else (`javascript:`, `file:`, `data:`) becomes text.
-pub fn safe_url(url: &str) -> Option<&str> {
+/// Spaces, which Word and web pages often leave in addresses
+/// (`https://site/My Folder/a.docx`), are written as `%20`, as a browser
+/// sends them, rather than losing the link.
+pub fn safe_url(url: &str) -> Option<std::borrow::Cow<'_, str>> {
     let u = url.trim();
-    if u.is_empty() || u.len() > 2000 || u.chars().any(|c| c.is_control() || c == ' ') {
+    if u.is_empty() || u.len() > 2000 || u.chars().any(char::is_control) {
         return None;
     }
     let lower = u.to_ascii_lowercase();
     let ok = ["http://", "https://", "mailto:", "ftp://", "#"]
         .iter()
         .any(|p| lower.starts_with(p));
-    ok.then_some(u)
+    if !ok {
+        return None;
+    }
+    Some(if u.contains(' ') {
+        u.replace(' ', "%20").into()
+    } else {
+        u.into()
+    })
 }
 
 /// Removes characters XML 1.0 cannot hold.

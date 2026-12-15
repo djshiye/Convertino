@@ -65,7 +65,7 @@
     <binary>convertino</binary>
   </provides>
   <releases>
-    <release version="0.1.0" date="2026-12-11">
+    <release version="0.1.0" date="2026-12-14">
       <description>
         <p>First preview: the ring, the conversion engine and the sandbox.</p>
       </description>

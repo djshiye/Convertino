@@ -203,11 +203,11 @@ modules:
       - --enable-muxer=mp4,mov,ipod,matroska,webm,mp3,ogg,opus,flac,wav,gif,image2,null
       - --enable-parser=aac,aac_latm,ac3,av1,flac,gif,h264,hevc,mjpeg,mpeg4video,mpegaudio,opus,png,vorbis,vp8,vp9
       - --enable-parser=mpegvideo,h263,vc1
-      - --enable-decoder=h264,hevc,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,mjpeg,vp8,vp9,libdav1d,prores,gif,png
+      - --enable-decoder=h264,hevc,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,mjpeg,vp8,vp9,libdav1d,prores,gif,png,rawvideo
       - --enable-decoder=aac,aac_latm,ac3,eac3,alac,flac,mp3,mp3float,opus,libopus,vorbis
       - --enable-decoder=pcm_alaw,pcm_mulaw,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f64le
       - --enable-decoder=movtext,subrip,srt,ass,ssa,webvtt
-      - --enable-decoder=wmv1,wmv2,wmv3,vc1,mpeg1video,mpeg2video,h263,flv,rawvideo
+      - --enable-decoder=wmv1,wmv2,wmv3,vc1,mpeg1video,mpeg2video,h263,flv
       - --enable-decoder=wmav1,wmav2,mp2,mp2float,amrnb,amrwb,pcm_s8,adpcm_ima_qt
       - --enable-encoder=libopenh264,libvpx_vp8,libvpx_vp9
       - --enable-encoder=aac,libmp3lame,libopus,flac,pcm_s16le,pcm_s24le

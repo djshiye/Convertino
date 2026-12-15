@@ -115,8 +115,8 @@ fn inlines<'a>(items: &'a [Inline], cx: &mut Cx<'a>) -> String {
                 match safe_url(url) {
                     // In-page links and links that spell out their own
                     // address keep only the words.
-                    Some(u) if !u.starts_with('#') && !same_address(&words, u) => {
-                        let shown = u.strip_prefix("mailto:").unwrap_or(u);
+                    Some(u) if !u.starts_with('#') && !same_address(&words, &u) => {
+                        let shown = u.strip_prefix("mailto:").unwrap_or(&u);
                         if words.trim().is_empty() {
                             s.push_str(shown);
                         } else {

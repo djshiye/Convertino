@@ -140,7 +140,7 @@ fn walk(
             Inline::Link { text, url } => {
                 let l = match safe_url(url).filter(|u| !u.starts_with('#')) {
                     Some(u) => {
-                        links.push(u.to_owned());
+                        links.push(u.into_owned());
                         Look {
                             link: Some((links.len() - 1) as u32),
                             ..look

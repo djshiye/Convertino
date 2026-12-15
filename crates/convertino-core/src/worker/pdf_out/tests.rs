@@ -103,7 +103,7 @@ pub(super) fn pdf_of(doc: &Document) -> Option<Vec<u8>> {
 }
 
 /// `/Count` of the page tree.
-fn page_count(pdf: &[u8]) -> usize {
+pub(super) fn page_count(pdf: &[u8]) -> usize {
     let s = String::from_utf8_lossy(pdf);
     let at = s
         .find("/Type /Pages")
@@ -123,7 +123,7 @@ fn have(tool: &str) -> bool {
     Command::new(tool).arg("-v").output().is_ok()
 }
 
-fn extract(pdf: &[u8]) -> Option<String> {
+pub(super) fn extract(pdf: &[u8]) -> Option<String> {
     if !have("pdftotext") {
         return None;
     }

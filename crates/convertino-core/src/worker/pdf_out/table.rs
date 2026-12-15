@@ -201,7 +201,16 @@ impl Layouter<'_, '_> {
         let widths = column_widths(&natural, &min, avail.min(self.page_size().0 - x0 - MARGIN));
         let head_row = Self::wrap_row(head, &widths, true, &aligns, Self::row_cols(&map, 0, cols));
         let head_h = head_row.height(lh);
+        // Only a short header is repeated on every page. A tall one (a
+        // one-cell "box" table holding a long text) is drawn once and splits
+        // like any row; repeating it left no room for the rows, so pages
+        // were added until the document was refused as too large.
+        let repeat = head_h <= (self.bottom() - MARGIN) / 3.0;
+        let head = repeat.then_some((&head_row, head_h));
         self.gap(4.0);
+        if !repeat {
+            self.place_row(&head_row, None, x0, &widths, lh, false);
+        }
         let mut measured = measured.into_iter();
         for (n, r) in rows.iter().enumerate() {
             if self.stop.is_some() {
@@ -217,32 +226,37 @@ impl Layouter<'_, '_> {
                 &aligns,
                 Self::row_cols(&map, n + 1, cols),
             );
-            self.place_row(&row, &head_row, head_h, x0, &widths, lh, n == 0);
+            self.place_row(&row, head, x0, &widths, lh, n == 0);
         }
-        if rows.is_empty() {
-            self.place_row(&head_row, &head_row, head_h, x0, &widths, lh, false);
+        if rows.is_empty() && repeat {
+            self.place_row(&head_row, None, x0, &widths, lh, false);
         }
         self.gap(8.0);
     }
 
-    /// Draws `row`, starting a new page (and repeating the header) when it
-    /// does not fit.
-    #[allow(clippy::too_many_arguments)]
+    /// Draws `row`, starting a new page (and repeating the header, if
+    /// there is one to repeat) when it does not fit. `first` draws the
+    /// header above the row.
     fn place_row(
         &mut self,
         row: &Row,
-        head: &Row,
-        head_h: f32,
+        head: Option<(&Row, f32)>,
         x0: f32,
         widths: &[f32],
         lh: f32,
         first: bool,
     ) {
+        let head_h = head.map_or(0.0, |h| h.1);
+        let draw_head = |me: &mut Self| {
+            if let Some((h, _)) = head {
+                me.draw_row(h, x0, widths, lh, 0, h.lines());
+            }
+        };
         self.ensure(0.0);
         if first {
             // A table does not start with only its header at a page end.
             self.ensure(head_h + row.height(lh).min(lh * 3.0 + 2.0 * VPAD));
-            self.draw_row(head, x0, widths, lh, 0, head.lines());
+            draw_head(self);
         }
         let total = row.lines();
         let page_room = self.bottom() - MARGIN - head_h;
@@ -258,13 +272,13 @@ impl Layouter<'_, '_> {
             let whole_fits_fresh = from == 0 && row.height(lh) <= page_room;
             if fit == 0 || whole_fits_fresh {
                 self.next_page();
-                self.draw_row(head, x0, widths, lh, 0, head.lines());
+                draw_head(self);
                 continue;
             }
             self.draw_row(row, x0, widths, lh, from, from + fit);
             from += fit;
             self.next_page();
-            self.draw_row(head, x0, widths, lh, 0, head.lines());
+            draw_head(self);
         }
     }
 

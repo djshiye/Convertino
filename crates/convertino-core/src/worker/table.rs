@@ -260,7 +260,8 @@ fn cell_from(d: &Data) -> Cell {
             None => Cell::Number(dt.as_f64()),
         },
         Data::DateTimeIso(s) | Data::DurationIso(s) => Cell::Date(s.clone()),
-        Data::Error(_) => Cell::Text("#ERROR".into()),
+        // The error itself, "#N/A" or "#DIV/0!", as every spreadsheet shows it.
+        Data::Error(e) => Cell::Text(e.to_string()),
     }
 }
 
@@ -405,9 +406,17 @@ fn write_csv_result(job: &Job, sheets: &[Sheet]) -> WResult {
             let dir = job.result_dir();
             std::fs::create_dir(&dir).map_err(|_| WorkerError::Failed)?;
             let mut seen = std::collections::HashSet::new();
-            let title = safe_name(&job.title);
-            for s in many {
-                let base = format!("{title} – {}", safe_name(&s.name));
+            // Room for " – ", " 99" and ".csv" within the 255 bytes a name
+            // may hold: sheet names kept whole where they can be, and the
+            // title cut once, so every file starts the same way.
+            let sheets: Vec<String> = many
+                .iter()
+                .map(|s| crate::naming::shorten(&safe_name(&s.name), 120))
+                .collect();
+            let longest = sheets.iter().map(String::len).max().unwrap_or(0);
+            let title = crate::naming::shorten(&safe_name(&job.title), 240 - longest);
+            for (s, sheet) in many.iter().zip(&sheets) {
+                let base = format!("{title} – {sheet}");
                 let mut name = base.clone();
                 let mut n = 1;
                 while !seen.insert(name.to_lowercase()) {
@@ -455,6 +464,18 @@ pub(crate) fn looks_like_header(rows: &[Vec<Cell>]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_cells_keep_their_error() {
+        use calamine::CellErrorType;
+        for (e, text) in [
+            (CellErrorType::NA, "#N/A"),
+            (CellErrorType::Div0, "#DIV/0!"),
+            (CellErrorType::Ref, "#REF!"),
+        ] {
+            assert_eq!(cell_from(&Data::Error(e)), Cell::Text(text.into()));
+        }
+    }
 
     fn sheet(name: &str, rows: &[&[&str]]) -> Sheet {
         Sheet {
