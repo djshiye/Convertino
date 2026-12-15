@@ -437,6 +437,7 @@ dependencies = [
  "subsetter",
  "tempfile",
  "thiserror",
+ "unicode-bidi",
  "unicode-linebreak",
  "unicode-width",
  "webp",

@@ -254,33 +254,34 @@ fn rtl(c: char) -> bool {
 }
 
 /// PDFs place right-to-left text in visual order, so read left to right it
-/// comes out backwards. Each run of right-to-left words (with the spaces
-/// between them) is turned around.
-fn fix_rtl(text: &str) -> String {
-    if !text.chars().any(rtl) {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
+/// comes out backwards. Each run of right-to-left glyphs (with the spaces
+/// between them) is turned around, glyph by glyph: a glyph that stands for
+/// several letters (a ligature) already holds them in reading order.
+fn fix_rtl(units: &[String]) -> String {
+    let is_rtl = |u: &String| u.chars().any(rtl);
+    let is_gap = |u: &String| u.chars().all(|c| c == ' ' || is_mark(c));
+    let mut out = String::new();
     let mut i = 0;
-    while let Some(&c) = chars.get(i) {
-        if !rtl(c) {
-            out.push(c);
+    while let Some(u) = units.get(i) {
+        if !is_rtl(u) {
+            out.push_str(u);
             i += 1;
             continue;
         }
-        // The run ends at the last RTL letter before a non-RTL, non-space one.
+        // The run ends at the last RTL glyph before a non-RTL, non-space one.
         let mut end = i;
         let mut j = i;
-        while let Some(&d) = chars.get(j) {
-            if rtl(d) {
+        while let Some(v) = units.get(j) {
+            if is_rtl(v) {
                 end = j;
-            } else if !(d == ' ' || is_mark(d)) {
+            } else if !is_gap(v) {
                 break;
             }
             j += 1;
         }
-        out.extend(chars.get(i..=end).into_iter().flatten().rev());
+        for v in units.get(i..=end).into_iter().flatten().rev() {
+            out.push_str(v);
+        }
         i = end + 1;
     }
     out
@@ -298,6 +299,9 @@ fn line(mut c: Vec<Piece>) -> Option<Line> {
     let main: Vec<&Piece> = c.iter().filter(|p| p.size >= size * 0.85).collect();
     let y = main.iter().map(|p| p.y).sum::<f32>() / main.len().max(1) as f32;
     let mut cells: Vec<Cell> = Vec::new();
+    // Each cell's text as drawn units (one glyph's text, or an added
+    // space), so right-to-left runs can be turned around glyph by glyph.
+    let mut units: Vec<Vec<String>> = vec![Vec::new()];
     let mut cur = Cell {
         text: String::new(),
         left: c.first()?.x,
@@ -320,6 +324,7 @@ fn line(mut c: Vec<Piece>) -> Option<Line> {
             let next = p.text.chars().next().unwrap_or(' ');
             let prev = cur.text.chars().next_back().unwrap_or(' ');
             if gap > em * CELL_GAP && !cur.text.trim().is_empty() {
+                units.push(Vec::new());
                 cells.push(std::mem::replace(
                     &mut cur,
                     Cell {
@@ -344,18 +349,25 @@ fn line(mut c: Vec<Piece>) -> Option<Line> {
                     && !p.text.starts_with(' ')
                 {
                     cur.text.push(' ');
+                    if let Some(u) = units.last_mut() {
+                        u.push(" ".to_owned());
+                    }
                 }
             }
         }
         cur.text.push_str(&p.text);
+        if let Some(u) = units.last_mut() {
+            u.push(p.text.clone());
+        }
         cur.right = cur.right.max(p.right.max(p.x));
         last_right = Some(p.right.max(p.x));
     }
     cells.push(cur);
     let cells: Vec<Cell> = cells
         .into_iter()
-        .map(|mut k| {
-            k.text = fix_rtl(&k.text.split_whitespace().collect::<Vec<_>>().join(" "));
+        .zip(units)
+        .map(|(mut k, u)| {
+            k.text = fix_rtl(&u).split_whitespace().collect::<Vec<_>>().join(" ");
             k
         })
         .filter(|k| !k.text.is_empty())

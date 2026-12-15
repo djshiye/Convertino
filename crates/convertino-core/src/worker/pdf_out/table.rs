@@ -5,7 +5,7 @@
 use super::align::column_aligns;
 use super::layout::{Ctx, Layouter};
 use super::page::{MARGIN, Op};
-use super::text::{Line, Para, break_lines, min_width, natural_width};
+use super::text::{Line, Para, break_lines, min_width, natural_width, visual};
 use crate::worker::doc::{Align, Inlines, Slot, Span, SpanMap};
 
 /// Horizontal and vertical padding inside a cell.
@@ -302,7 +302,7 @@ impl Layouter<'_, '_> {
             for (k, l) in lines.iter().enumerate().skip(from).take(to - from) {
                 let size = para.glyphs.get(l.start).map_or(9.0, |g| g.size);
                 let base = top + VPAD + (k - from) as f32 * lh + lh * 0.5 + size * 0.33;
-                let glyphs = para.glyphs.get(l.start..l.end).unwrap_or_default().to_vec();
+                let glyphs = visual(para.glyphs.get(l.start..l.end).unwrap_or_default());
                 let free = (w - 2.0 * HPAD - l.width).max(0.0);
                 let dx = match align {
                     Align::Right => free,

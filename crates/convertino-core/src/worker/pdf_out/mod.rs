@@ -18,6 +18,8 @@ mod text;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_bidi;
+#[cfg(test)]
 mod tests_span;
 #[cfg(test)]
 mod tests_text;
