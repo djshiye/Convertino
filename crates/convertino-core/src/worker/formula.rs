@@ -3,17 +3,20 @@
 //! Spreadsheets written by scripts often store formulas with no cached
 //! result. Rather than leave those cells blank, simple formulas are worked
 //! out here: numbers, cells and ranges on the same sheet, `+ - * / ^`,
-//! unary minus, parentheses, `%`, and SUM, AVERAGE, MIN, MAX, COUNT,
-//! PRODUCT, ROUND, ABS. Anything else is shown as the formula itself
-//! (`=VLOOKUP(…)`), so nothing silently disappears.
+//! unary minus, parentheses, `%`, SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT,
+//! ROUND, ABS, and SUMIF, COUNTIF and AVERAGEIF with a number or a
+//! comparison (`">=10"`). Ranges may be whole columns (`A:A`) or rows
+//! (`1:1`). Anything else is shown as the formula itself (`=VLOOKUP(…)`),
+//! so nothing silently disappears.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Most formula cells evaluated per sheet, and deepest chain of references.
 const MAX_FORMULAS: usize = 200_000;
 const MAX_DEPTH: usize = 64;
-/// Most cells one range may cover.
-const MAX_RANGE: usize = 1_000_000;
+/// Last row and column a sheet can have (row 1,048,576, column XFD).
+const LAST_ROW: u32 = 1_048_575;
+const LAST_COL: u32 = 16_383;
 /// A last-resort guard: most column reads and cell look-ups all ranges of
 /// a sheet may make together. Each costs microseconds and real sheets need
 /// a few per formula, so this is never reached by them; past it, formulas
@@ -29,6 +32,10 @@ pub struct Sheet<'a> {
     pub numbers: &'a HashMap<Pos, f64>,
     /// Formulas (without `=`) of cells with no saved value.
     pub formulas: &'a HashMap<Pos, String>,
+    /// Cells among `numbers` that hold TRUE or FALSE. A formula naming one
+    /// reads 1 or 0, but ranges skip them, as in every spreadsheet:
+    /// `SUM(A1:A9)` ignores a TRUE in A3.
+    pub logical: &'a HashSet<Pos>,
 }
 
 /// Evaluates every formula; returns the value of each cell it could work
@@ -41,6 +48,7 @@ pub fn evaluate_all(sheet: &Sheet<'_>) -> HashMap<Pos, f64> {
         busy: Vec::new(),
         cut: false,
         visits: 0,
+        conds: HashMap::new(),
     };
     // Top to bottom, so a chain that refers upwards (a running balance)
     // resolves one link at a time; then bottom to top for chains that
@@ -80,6 +88,72 @@ struct Eval<'s, 'a> {
     cut: bool,
     /// Column reads and cell look-ups by ranges so far (see [`MAX_VISITS`]).
     visits: u64,
+    /// Sorted indexes for SUMIF and friends, by the range's first and last
+    /// column and where the sum range sits from its top left.
+    conds: HashMap<SpanKey, Vec<SpanIndex>>,
+}
+
+/// A SUMIF range's first and last column, and where its sum range sits
+/// from its top left.
+type SpanKey = (u32, u32, Option<(i64, i64)>);
+
+/// The sorted index of one column span, over rows `a0..=b0`.
+struct SpanIndex {
+    a0: u32,
+    b0: u32,
+    base: CondIndex,
+}
+
+/// The cells of a SUMIF range sorted by value, with running totals of what
+/// each adds, so every numeric condition is answered by binary search. A
+/// sheet with a SUMIF on each of its 20 000 rows reads the range once.
+struct CondIndex {
+    keys: Vec<f64>,
+    /// Running totals of the added values; `bad` counts the ones that could
+    /// not be worked out, which make a sum over them unknown.
+    sums: Vec<f64>,
+    bad: Vec<usize>,
+}
+
+impl CondIndex {
+    fn new(mut cells: Vec<(f64, Option<f64>)>) -> CondIndex {
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut sums = Vec::with_capacity(cells.len() + 1);
+        let mut bad = Vec::with_capacity(cells.len() + 1);
+        let (mut s, mut n) = (0.0, 0usize);
+        sums.push(s);
+        bad.push(n);
+        for (_, v) in &cells {
+            match v {
+                Some(v) => s += v,
+                None => n += 1,
+            }
+            sums.push(s);
+            bad.push(n);
+        }
+        CondIndex {
+            keys: cells.into_iter().map(|c| c.0).collect(),
+            sums,
+            bad,
+        }
+    }
+
+    /// The sum and count of the cells meeting `cond`.
+    fn query(&self, cond: Cond) -> Option<(f64, usize)> {
+        let below = |n: f64| self.keys.partition_point(|k| *k < n);
+        let upto = |n: f64| self.keys.partition_point(|k| *k <= n);
+        let (lo, hi) = match cond {
+            Cond::Eq(n) => (below(n), upto(n)),
+            Cond::Lt(n) => (0, below(n)),
+            Cond::Le(n) => (0, upto(n)),
+            Cond::Gt(n) => (upto(n), self.keys.len()),
+            Cond::Ge(n) => (below(n), self.keys.len()),
+        };
+        if self.bad.get(hi)? != self.bad.get(lo)? {
+            return None;
+        }
+        Some((self.sums.get(hi)? - self.sums.get(lo)?, hi - lo))
+    }
 }
 
 /// What one function argument needs from a run of cells.
@@ -226,7 +300,9 @@ impl Column {
 fn columns(sheet: &Sheet<'_>) -> BTreeMap<u32, Column> {
     let mut by_col: BTreeMap<u32, Vec<(u32, Option<f64>)>> = BTreeMap::new();
     for (&(r, c), &v) in sheet.numbers {
-        by_col.entry(c).or_default().push((r, Some(v)));
+        if !sheet.logical.contains(&(r, c)) {
+            by_col.entry(c).or_default().push((r, Some(v)));
+        }
     }
     for &(r, c) in sheet.formulas.keys() {
         if !sheet.numbers.contains_key(&(r, c)) {
@@ -292,27 +368,13 @@ impl Eval<'_, '_> {
     fn range(&mut self, a: Pos, b: Pos) -> Option<Agg> {
         let (r0, r1) = (a.0.min(b.0), a.0.max(b.0));
         let (c0, c1) = (a.1.min(b.1), a.1.max(b.1));
-        let n = (r1 - r0 + 1) as usize * (c1 - c0 + 1) as usize;
-        if n > MAX_RANGE {
-            return None;
-        }
+        // Only filled cells cost anything, so a whole column is as cheap as
+        // the cells it holds.
         let keys: Vec<u32> = self.cols.range(c0..=c1).map(|(c, _)| *c).collect();
         let mut agg = Agg::default();
         let mut spans = Vec::with_capacity(keys.len());
         for c in keys {
-            let (lo, hi) = self.cols.get(&c)?.span(r0, r1);
-            // Work out the formula cells in it not yet known. Working one
-            // out may read other ranges, so the column is looked up afresh.
-            loop {
-                let col = self.cols.get(&c)?;
-                let Some(&i) = col.unknown.range(lo..hi).next() else {
-                    break;
-                };
-                let row = col.rows.get(i).copied()?;
-                self.visit()?;
-                let v = self.cell((row, c))?;
-                self.cols.get_mut(&c)?.set(i, v);
-            }
+            let (lo, hi) = self.resolve(c, r0, r1)?;
             self.visit()?;
             agg.join(self.cols.get(&c)?.query(lo, hi));
             spans.push((c, lo, hi));
@@ -330,6 +392,183 @@ impl Eval<'_, '_> {
             agg.first = few.into_iter().map(|x| x.2).collect();
         }
         Some(agg)
+    }
+
+    /// Works out the formula cells of column `c` in rows `r0..=r1` not yet
+    /// known, and returns their places in the column. Working one out may
+    /// read other ranges, so the column is looked up afresh each time.
+    fn resolve(&mut self, c: u32, r0: u32, r1: u32) -> Option<(usize, usize)> {
+        let (lo, hi) = self.cols.get(&c)?.span(r0, r1);
+        loop {
+            let col = self.cols.get(&c)?;
+            let Some(&i) = col.unknown.range(lo..hi).next() else {
+                return Some((lo, hi));
+            };
+            let row = col.rows.get(i).copied()?;
+            self.visit()?;
+            let v = self.cell((row, c))?;
+            self.cols.get_mut(&c)?.set(i, v);
+        }
+    }
+
+    /// Every filled cell of a range with its value, for SUMIF and friends.
+    fn cells_in(&mut self, a: Pos, b: Pos) -> Option<Vec<(Pos, f64)>> {
+        let (r0, r1) = (a.0.min(b.0), a.0.max(b.0));
+        let (c0, c1) = (a.1.min(b.1), a.1.max(b.1));
+        let keys: Vec<u32> = self.cols.range(c0..=c1).map(|(c, _)| *c).collect();
+        let mut out = Vec::new();
+        for c in keys {
+            let (lo, hi) = self.resolve(c, r0, r1)?;
+            for i in lo..hi {
+                self.visit()?;
+                let col = self.cols.get(&c)?;
+                out.push(((col.rows.get(i).copied()?, c), col.value(i)?));
+            }
+        }
+        Some(out)
+    }
+
+    /// Sum and count of the cells of range `a:b` meeting `cond`, adding the
+    /// cells of the range starting at `other` that line up with them, or
+    /// the cells themselves.
+    /// Sum and count of the cells of range `a:b` meeting `cond`, adding the
+    /// cells of the range starting at `other` that line up with them, or
+    /// the cells themselves.
+    ///
+    /// Each column span keeps one sorted index of a run of rows. A range
+    /// near it (one that grows or shrinks by a few rows, as `B$1:Bn` does
+    /// from row to row) is answered from that index plus the rows that
+    /// differ; one far from it rebuilds the index. So both a SUMIF on each
+    /// row over a fixed range and one over a growing range take
+    /// near-linear time.
+    fn conditional(
+        &mut self,
+        a: Pos,
+        b: Pos,
+        other: Option<Pos>,
+        cond: Cond,
+    ) -> Option<(f64, usize)> {
+        let tl = (a.0.min(b.0), a.1.min(b.1));
+        let br = (a.0.max(b.0), a.1.max(b.1));
+        let delta = other.map(|o| {
+            (
+                i64::from(o.0) - i64::from(tl.0),
+                i64::from(o.1) - i64::from(tl.1),
+            )
+        });
+        let key = (tl.1, br.1, delta);
+        let (r0, r1) = (tl.0, br.0);
+        // The index of this span whose rows differ from these by the fewest
+        // filled cells.
+        let mut best: Option<(usize, usize)> = None;
+        for (i, ix) in self.conds.get(&key).into_iter().flatten().enumerate() {
+            if r0 > ix.b0 || ix.a0 > r1 {
+                continue;
+            }
+            let union = self.filled_in(r0.min(ix.a0), r1.max(ix.b0), tl.1, br.1);
+            let both = self.filled_in(r0.max(ix.a0), r1.min(ix.b0), tl.1, br.1);
+            let differ = union - both;
+            let limit = 64 + 2 * (ix.base.keys.len() as f64).sqrt() as usize;
+            if differ <= limit && best.is_none_or(|b| differ < b.1) {
+                best = Some((i, differ));
+            }
+        }
+        if let Some((i, _)) = best {
+            let ix = self.conds.get(&key)?.get(i)?;
+            let (a0, b0) = (ix.a0, ix.b0);
+            {
+                let (mut sum, mut count) = ix.base.query(cond)?;
+                // Rows to add to the indexed run, and rows to take away.
+                let mut strips = Vec::new();
+                if r0 < a0 {
+                    strips.push((r0, a0 - 1, true));
+                } else if r0 > a0 {
+                    strips.push((a0, r0 - 1, false));
+                }
+                if r1 > b0 {
+                    strips.push((b0 + 1, r1, true));
+                } else if r1 < b0 {
+                    strips.push((r1 + 1, b0, false));
+                }
+                for (from, to, add) in strips {
+                    let (s, n) = self.strip((from, tl.1), (to, br.1), delta, cond)?;
+                    if add {
+                        sum += s;
+                        count += n;
+                    } else {
+                        sum -= s;
+                        count = count.saturating_sub(n);
+                    }
+                }
+                return Some((sum, count));
+            }
+        }
+        let mut cells = Vec::new();
+        for (pos, v) in self.cells_in(tl, br)? {
+            cells.push((v, self.add_of(pos, delta)?));
+        }
+        let base = CondIndex::new(cells);
+        let answer = base.query(cond);
+        // A few runs per span, so formulas that mix ranges (A:A and
+        // A1:A99) don't rebuild each other's index in turn.
+        let list = self.conds.entry(key).or_default();
+        if list.len() >= 4 {
+            list.remove(0);
+        }
+        list.push(SpanIndex {
+            a0: r0,
+            b0: r1,
+            base,
+        });
+        answer
+    }
+
+    /// How many filled cells rows `r0..=r1` of columns `c0..=c1` hold.
+    fn filled_in(&self, r0: u32, r1: u32, c0: u32, c1: u32) -> usize {
+        self.cols
+            .range(c0..=c1)
+            .map(|(_, col)| {
+                let (lo, hi) = col.span(r0, r1);
+                hi - lo
+            })
+            .sum()
+    }
+
+    /// What the cell at `pos` adds: itself, or the cell `delta` away in the
+    /// sum range. The outer `None` is the read budget running out.
+    fn add_of(&mut self, pos: Pos, delta: Option<(i64, i64)>) -> Option<Option<f64>> {
+        let Some((dr, dc)) = delta else {
+            return Some(self.cell(pos));
+        };
+        let at = (
+            u32::try_from(i64::from(pos.0) + dr).ok()?,
+            u32::try_from(i64::from(pos.1) + dc).ok()?,
+        );
+        self.visit()?;
+        // TRUE and FALSE add nothing, as text doesn't.
+        Some(if self.sheet.logical.contains(&at) {
+            Some(0.0)
+        } else {
+            self.cell(at)
+        })
+    }
+
+    /// Sum and count of the cells of `a:b` meeting `cond`.
+    fn strip(
+        &mut self,
+        a: Pos,
+        b: Pos,
+        delta: Option<(i64, i64)>,
+        cond: Cond,
+    ) -> Option<(f64, usize)> {
+        let (mut sum, mut count) = (0.0, 0usize);
+        for (pos, v) in self.cells_in(a, b)? {
+            if cond.holds(v) {
+                sum += self.add_of(pos, delta)??;
+                count += 1;
+            }
+        }
+        Some((sum, count))
     }
 
     fn visit(&mut self) -> Option<()> {
@@ -400,6 +639,7 @@ enum Tok {
     Num(f64),
     Cell(Pos),
     Name(String),
+    Str(String),
     Op(char),
 }
 
@@ -439,6 +679,29 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
                 Some(p) => out.push(Tok::Cell(p)),
                 None => out.push(Tok::Name(t.to_ascii_uppercase())),
             }
+        } else if c == '"' {
+            // A text argument, such as the condition of SUMIF; `""` is a
+            // quote inside it.
+            let mut t = String::new();
+            i += 1;
+            loop {
+                match (b.get(i), b.get(i + 1)) {
+                    (Some('"'), Some('"')) => {
+                        t.push('"');
+                        i += 2;
+                    }
+                    (Some('"'), _) => {
+                        i += 1;
+                        break;
+                    }
+                    (Some(&ch), _) => {
+                        t.push(ch);
+                        i += 1;
+                    }
+                    (None, _) => return None,
+                }
+            }
+            out.push(Tok::Str(t));
         } else if "+-*/^(),:%".contains(c) {
             out.push(Tok::Op(c));
             i += 1;
@@ -448,6 +711,24 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
         }
     }
     Some(out)
+}
+
+/// `B` or `$XFD` → its zero-based column.
+fn col_ref(t: &str) -> Option<u32> {
+    let t = t.strip_prefix('$').unwrap_or(t);
+    if t.is_empty() || t.len() > 3 || !t.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut col: u32 = 0;
+    for c in t.chars() {
+        col = col * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1);
+    }
+    (col - 1 <= LAST_COL).then(|| col - 1)
+}
+
+/// A whole-row number, `3` → row 2.
+fn row_ref(n: f64) -> Option<u32> {
+    (n.fract() == 0.0 && (1.0..=f64::from(LAST_ROW + 1)).contains(&n)).then(|| n as u32 - 1)
 }
 
 /// `B12` or `$B$12` → (11, 1).
@@ -559,10 +840,82 @@ impl Parser<'_, '_, '_, '_> {
                 if !self.eat('(') {
                     return None;
                 }
+                if matches!(name.as_str(), "SUMIF" | "COUNTIF" | "AVERAGEIF") {
+                    return self.conditional(&name);
+                }
                 let args = self.args()?;
                 call(&name, &args)
             }
-            Tok::Op(_) => None,
+            Tok::Op(_) | Tok::Str(_) => None,
+        }
+    }
+
+    /// A range at the current token: `A1:B9`, a whole column `A:C` or a
+    /// whole row `2:5`, as its two corners.
+    fn range_ref(&mut self) -> Option<(Pos, Pos)> {
+        let (a, op, b) = (
+            self.toks.get(self.at)?,
+            self.toks.get(self.at + 1)?,
+            self.toks.get(self.at + 2)?,
+        );
+        if *op != Tok::Op(':') {
+            return None;
+        }
+        let corners = match (a, b) {
+            (Tok::Cell(a), Tok::Cell(b)) => (*a, *b),
+            (Tok::Name(a), Tok::Name(b)) => ((0, col_ref(a)?), (LAST_ROW, col_ref(b)?)),
+            (Tok::Num(a), Tok::Num(b)) => ((row_ref(*a)?, 0), (row_ref(*b)?, LAST_COL)),
+            _ => return None,
+        };
+        self.at += 3;
+        Some(corners)
+    }
+
+    /// A range or a single cell, as a function argument.
+    fn area(&mut self) -> Option<(Pos, Pos)> {
+        if let Some(r) = self.range_ref() {
+            return Some(r);
+        }
+        match self.peek()? {
+            Tok::Cell(p) => {
+                let p = *p;
+                self.at += 1;
+                Some((p, p))
+            }
+            _ => None,
+        }
+    }
+
+    /// `SUMIF(range, condition[, sum range])`, `COUNTIF(range, condition)`
+    /// and `AVERAGEIF(range, condition[, average range])`, after the `(`.
+    fn conditional(&mut self, name: &str) -> Option<f64> {
+        let (a, b) = self.area()?;
+        if !self.eat(',') {
+            return None;
+        }
+        let cond = match self.peek()? {
+            Tok::Str(t) => {
+                let c = Cond::parse(t)?;
+                self.at += 1;
+                c
+            }
+            _ => Cond::Eq(self.expr()?),
+        };
+        let other = if name != "COUNTIF" && self.eat(',') {
+            Some(self.area()?)
+        } else {
+            None
+        };
+        if !self.eat(')') {
+            return None;
+        }
+        // The other range lines up with this one from its top left.
+        let other = other.map(|(oa, ob)| (oa.0.min(ob.0), oa.1.min(ob.1)));
+        let (sum, count) = self.ev.conditional(a, b, other, cond)?;
+        match name {
+            "COUNTIF" => Some(count as f64),
+            "AVERAGEIF" => (count > 0).then(|| sum / count as f64),
+            _ => Some(sum),
         }
     }
 
@@ -573,13 +926,7 @@ impl Parser<'_, '_, '_, '_> {
             return Some(out);
         }
         loop {
-            if let (Some(Tok::Cell(a)), Some(Tok::Op(':')), Some(Tok::Cell(b))) = (
-                self.toks.get(self.at),
-                self.toks.get(self.at + 1),
-                self.toks.get(self.at + 2),
-            ) {
-                let (a, b) = (*a, *b);
-                self.at += 3;
+            if let Some((a, b)) = self.range_ref() {
                 out.merge(&self.ev.range(a, b)?);
             } else {
                 out.push(self.expr()?);
@@ -590,6 +937,51 @@ impl Parser<'_, '_, '_, '_> {
             if !self.eat(',') {
                 return None;
             }
+        }
+    }
+}
+
+/// The condition of SUMIF, COUNTIF and AVERAGEIF. Only numbers are
+/// compared: text conditions, wildcards and `<>` (which also matches
+/// empty and text cells) are left as formula text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cond {
+    Eq(f64),
+    Lt(f64),
+    Le(f64),
+    Gt(f64),
+    Ge(f64),
+}
+
+impl Cond {
+    fn parse(t: &str) -> Option<Cond> {
+        let t = t.trim();
+        let (make, rest): (fn(f64) -> Cond, &str) = if let Some(r) = t.strip_prefix(">=") {
+            (Cond::Ge, r)
+        } else if let Some(r) = t.strip_prefix("<=") {
+            (Cond::Le, r)
+        } else if t.starts_with("<>") {
+            return None;
+        } else if let Some(r) = t.strip_prefix('>') {
+            (Cond::Gt, r)
+        } else if let Some(r) = t.strip_prefix('<') {
+            (Cond::Lt, r)
+        } else if let Some(r) = t.strip_prefix('=') {
+            (Cond::Eq, r)
+        } else {
+            (Cond::Eq, t)
+        };
+        let n: f64 = rest.trim().parse().ok()?;
+        n.is_finite().then(|| make(n))
+    }
+
+    fn holds(self, v: f64) -> bool {
+        match self {
+            Cond::Eq(n) => v == n,
+            Cond::Lt(n) => v < n,
+            Cond::Le(n) => v <= n,
+            Cond::Gt(n) => v > n,
+            Cond::Ge(n) => v >= n,
         }
     }
 }
@@ -636,6 +1028,7 @@ mod tests {
         evaluate_all(&Sheet {
             numbers: &numbers,
             formulas: &formulas,
+            logical: &HashSet::new(),
         })
     }
 
@@ -674,7 +1067,7 @@ mod tests {
                 ("B5", "\"text\""),
                 ("B6", "Sheet2!A1"),
                 ("B7", "(A1"),
-                ("B8", "SUM(A1:XFD1048576)"),
+                ("B8", "SUMIF(A1:A9, \"<>1\")"),
             ],
         );
         for r in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"] {
@@ -699,6 +1092,7 @@ mod tests {
         evaluate_all(&Sheet {
             numbers: &numbers,
             formulas: &formulas,
+            logical: &HashSet::new(),
         })
     }
 
@@ -772,6 +1166,7 @@ mod tests {
         let m = evaluate_all(&Sheet {
             numbers: &numbers,
             formulas: &formulas,
+            logical: &HashSet::new(),
         });
         assert_eq!(m.len(), 2 * n as usize);
         assert_eq!(m.get(&(n - 1, 0)).copied(), Some(f64::from(n)));
@@ -830,6 +1225,216 @@ mod tests {
         assert_eq!(at(&m, "B1"), Some(0.0));
         assert_eq!(at(&m, "B2"), Some(0.0));
         assert_eq!(at(&m, "B3"), Some(6.0));
+    }
+
+    #[test]
+    fn whole_columns_and_rows_are_read() {
+        // Among the most common formulas in real sheets; they used to be
+        // left as text because a whole column passed the range size cap.
+        let m = run(
+            &[
+                ("A1", 2.0),
+                ("A5", 3.0),
+                ("A100000", 5.0),
+                ("C2", 7.0),
+                ("D2", 1.0),
+            ],
+            &[
+                ("B1", "SUM(A:A)"),
+                ("B2", "SUM($A:$A)*2"),
+                ("B3", "SUM(A1:A1048576)"),
+                ("B4", "COUNT(A:A, C:D)"),
+                ("B5", "SUM(2:2)"),
+                ("B6", "MAX(A:A)"),
+                ("B7", "SUM(A1:A1048576, C:D)"),
+                ("E1", "SUM(B:B)+SUM(E:E)"),
+            ],
+        );
+        assert_eq!(at(&m, "B1"), Some(10.0));
+        assert_eq!(at(&m, "B2"), Some(20.0));
+        assert_eq!(at(&m, "B3"), Some(10.0));
+        assert_eq!(at(&m, "B4"), Some(5.0));
+        // Row 2 holds C2, D2 and the formula B2.
+        assert_eq!(at(&m, "B5"), Some(28.0));
+        assert_eq!(at(&m, "B6"), Some(5.0));
+        // Columns A, C and D: 10 + 7 + 1.
+        assert_eq!(at(&m, "B7"), Some(18.0));
+        // A range holding its own cell is a cycle, as in any spreadsheet.
+        assert_eq!(at(&m, "E1"), None);
+    }
+
+    #[test]
+    fn conditional_sums_and_counts_are_worked_out() {
+        let m = run(
+            &[
+                ("A1", 1.0),
+                ("A2", 2.0),
+                ("A3", 2.0),
+                ("A4", 10.0),
+                ("B1", 100.0),
+                ("B2", 200.0),
+                ("B3", 300.0),
+                ("B4", 400.0),
+                ("D1", 2.0),
+            ],
+            &[
+                ("C1", "SUMIF(A:A, 2, B:B)"),
+                ("C2", "SUMIF(A1:A4, \">=2\")"),
+                ("C3", "COUNTIF(A:A, D1)"),
+                ("C4", "AVERAGEIF(A:A, \"<10\", B:B)"),
+                ("C5", "COUNTIF(A:A, \">99\")"),
+                ("C6", "AVERAGEIF(A:A, \">99\")"),
+                ("C7", "SUMIF(A:A, \"x*\")"),
+                ("C8", "COUNTIF(A1:A4, \"=2\") + 1"),
+            ],
+        );
+        assert_eq!(at(&m, "C1"), Some(500.0));
+        assert_eq!(at(&m, "C2"), Some(14.0));
+        assert_eq!(at(&m, "C3"), Some(2.0));
+        assert_eq!(at(&m, "C4"), Some(200.0));
+        assert_eq!(at(&m, "C5"), Some(0.0));
+        // Nothing to average and text conditions: left as formula text.
+        assert_eq!(at(&m, "C6"), None);
+        assert_eq!(at(&m, "C7"), None);
+        assert_eq!(at(&m, "C8"), Some(3.0));
+    }
+
+    #[test]
+    fn whole_column_totals_on_a_big_sheet_are_quick() {
+        let started = std::time::Instant::now();
+        let mut numbers = HashMap::new();
+        let mut formulas = HashMap::new();
+        for r in 0..50_000u32 {
+            numbers.insert((r, 0), f64::from(r % 7));
+        }
+        for r in 0..200u32 {
+            formulas.insert((r, 2), format!("SUMIF(A:A, {})+SUM(A:A)", r % 7));
+        }
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &HashSet::new(),
+        });
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(m.len(), 200);
+        let total: f64 = (0..50_000u32).map(|r| f64::from(r % 7)).sum();
+        // 50 000 = 7 × 7142 + 6: rows 0..=5 of the last week add one more.
+        assert_eq!(m.get(&(3, 2)).copied(), Some(3.0 * 7143.0 + total));
+    }
+
+    #[test]
+    fn a_conditional_sum_on_every_row_is_quick() {
+        // Bn = SUMIF(A:A, ">k") on all 20 000 rows used to read the whole
+        // column each time, so the read budget left most rows as text.
+        let n = 20_000u32;
+        let numbers: HashMap<Pos, f64> = (0..n).map(|r| ((r, 0), f64::from(r % 50))).collect();
+        let formulas = (0..n)
+            .map(|r| {
+                (
+                    (r, 1),
+                    format!(
+                        "SUMIF(A:A, \">{}\") + COUNTIF($A$1:$A${n}, {})",
+                        r % 50,
+                        r % 50
+                    ),
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &HashSet::new(),
+        });
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(m.len(), n as usize);
+        // Each value 0..49 appears 400 times.
+        for r in [0u32, 1, 2_500, 19_999] {
+            let k = r % 50;
+            let want: u32 = ((k + 1)..50).map(|v| v * 400).sum::<u32>() + 400;
+            assert_eq!(m.get(&(r, 1)).copied(), Some(f64::from(want)), "row {r}");
+        }
+    }
+
+    #[test]
+    fn conditions_over_growing_and_shrinking_ranges_are_quick() {
+        // Cn = COUNTIF(B$1:Bn, "<=500") + SUMIF(B$1:Bn, ">k", A$1:An), and
+        // Dn = COUNTIF(Bn:B$20000, k): each range differs from the one above
+        // by a row. Building an index for each used to be quadratic, so the
+        // read budget left rows past 10 000 as formula text.
+        let n = 20_000u32;
+        let mut numbers = HashMap::new();
+        let mut formulas = HashMap::new();
+        for r in 0..n {
+            numbers.insert((r, 0), 1.0);
+            numbers.insert((r, 1), f64::from(r % 1000));
+            let row = r + 1;
+            formulas.insert(
+                (r, 2),
+                format!(
+                    "COUNTIF(B$1:B{row}, \"<=500\") + SUMIF(B$1:B{row}, \">{}\", A$1:A{row})",
+                    r % 7
+                ),
+            );
+            formulas.insert((r, 3), format!("COUNTIF(B{row}:B${n}, {})", r % 1000));
+        }
+        let started = std::time::Instant::now();
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &HashSet::new(),
+        });
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(m.len(), 2 * n as usize);
+        let b = |r: u32| f64::from(r % 1000);
+        for r in [0u32, 1, 9_993, 9_994, 15_000, 19_999] {
+            let rows = 0..=r;
+            let le = rows.clone().filter(|&x| b(x) <= 500.0).count();
+            let gt = rows.filter(|&x| b(x) > f64::from(r % 7)).count();
+            assert_eq!(
+                m.get(&(r, 2)).copied(),
+                Some((le + gt) as f64),
+                "C{}",
+                r + 1
+            );
+            let eq = (r..n).filter(|&x| b(x) == b(r)).count();
+            assert_eq!(m.get(&(r, 3)).copied(), Some(eq as f64), "D{}", r + 1);
+        }
+    }
+
+    #[test]
+    fn true_and_false_are_skipped_by_ranges() {
+        // A1 = 5, A2 = TRUE, A3 = FALSE: spreadsheets give SUM 5, COUNT 1,
+        // AVERAGE 5, while a formula naming A2 reads 1.
+        let numbers = HashMap::from([
+            ((0, 0), 5.0),
+            ((1, 0), 1.0),
+            ((2, 0), 0.0),
+            ((0, 2), 1.0),
+            ((1, 2), 1.0),
+        ]);
+        let logical = HashSet::from([(1, 0), (2, 0), (1, 2)]);
+        let formulas = HashMap::from([
+            ((0, 1), "SUM(A1:A3)".to_owned()),
+            ((1, 1), "COUNT(A:A)".to_owned()),
+            ((2, 1), "AVERAGE(A1:A3)".to_owned()),
+            ((3, 1), "A2+1".to_owned()),
+            ((4, 1), "COUNTIF(A:A, 1)".to_owned()),
+            ((5, 1), "SUMIF(C1:C2, 1, A1:A2)".to_owned()),
+        ]);
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &logical,
+        });
+        let b = |r: u32| m.get(&(r, 1)).copied();
+        assert_eq!(b(0), Some(5.0));
+        assert_eq!(b(1), Some(1.0));
+        assert_eq!(b(2), Some(5.0));
+        assert_eq!(b(3), Some(2.0));
+        assert_eq!(b(4), Some(0.0));
+        // C1 = 1 matches and adds A1; C2 is TRUE, so it doesn't match.
+        assert_eq!(b(5), Some(5.0));
     }
 
     #[test]
