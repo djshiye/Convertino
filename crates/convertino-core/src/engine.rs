@@ -15,6 +15,7 @@ use crate::error::ConvertError;
 use crate::format::{Family, Format};
 use crate::job::{JobDir, clean_stale_jobs};
 use crate::naming::{candidate, clean_stem};
+use crate::options::Options;
 use crate::plan::{Target, recipe, targets, tools_needed};
 use crate::preview::{MAX_WIRE_BYTES, Preview, previewable};
 use crate::publish::{Copier, Found, OutputDir, Strategy, find_result, open_dir_at};
@@ -48,12 +49,15 @@ pub struct Request {
     pub input: PathBuf,
     /// The format to produce.
     pub to: Format,
-    /// Folder for the result. `None` means next to the input.
+    /// Folder for the result. `None` means next to the input as it was
+    /// given: beside a link, not beside the file it points to.
     pub folder: Option<PathBuf>,
     /// Replace a file that already has the result's name, after the user
     /// said so ("Replace holiday.jpg?", spec 7.2). Otherwise the result gets
     /// the next free name. Folders are never replaced.
     pub replace: bool,
+    /// Quality and location choices from Preferences.
+    pub options: Options,
 }
 
 /// A finished conversion.
@@ -128,6 +132,16 @@ fn folder_suffix(from: Format, to: Format) -> &'static str {
         (_, Family::Table) => " sheets",
         _ => "",
     }
+}
+
+/// The folder that holds `input` as the person sees it: links are not
+/// followed, so a result lands beside the link they dropped, with the
+/// link's name (the same place the "Replace?" question looks).
+pub fn beside(input: &Path) -> Result<PathBuf, ConvertError> {
+    std::path::absolute(input)?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or(ConvertError::NotAFile)
 }
 
 /// Maps a publishing failure to the error people see.
@@ -370,25 +384,25 @@ impl Engine {
         }
         let folder = match &req.folder {
             Some(f) => f.clone(),
-            None => input
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or(ConvertError::NotAFile)?,
+            None => beside(&req.input)?,
         };
         let out = OutputDir::open(&folder).map_err(|e| publish_error(&e))?;
         if !out.writable() {
             return Err(ConvertError::FolderNotWritable);
         }
         let stem = clean_stem(&req.input);
+        let options = req.options.worker_args();
         let args = |v: &View| -> Vec<OsString> {
-            vec![
+            let mut a = options.clone();
+            a.extend([
                 "convert".into(),
                 from.id().into(),
                 to.id().into(),
                 v.input.clone().into_os_string(),
                 v.out.clone().into_os_string(),
                 stem.clone().into(),
-            ]
+            ]);
+            a
         };
         // The conversion is 95% of the bar; copying the result the rest.
         let (job, _) = self

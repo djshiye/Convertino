@@ -118,6 +118,7 @@ fn pdf_text(path: &Path) -> Result<String, String> {
                 to: Format::Docx,
                 folder: Some(dir.path().to_owned()),
                 replace: false,
+                options: Default::default(),
             },
             &mut |_| {},
             &CancelToken::new(),
@@ -324,6 +325,7 @@ fn every_offered_conversion_produces_a_valid_file() {
                         to,
                         folder: Some(folder),
                         replace: false,
+                        options: Default::default(),
                     };
                     let mut last = 0.0f32;
                     let res = eng.convert(&req, &mut |p| last = p, &CancelToken::new());

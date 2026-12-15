@@ -432,7 +432,7 @@ def s_prefs(t):
         ("Save converted files in", "drop:Downloads"),
         ("If a file with that name exists", "drop:Keep both"),
         ("Privacy", None),
-        ("Remove location from photos", "sw:on"),
+        ("Remove location from photos and videos", "sw:on"),
         ("Quality", None),
         ("Image and video quality", "drop:Balanced"),
     ]

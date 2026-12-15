@@ -8,6 +8,7 @@ use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits, RgbIm
 
 use super::{Job, Reporter, WResult, run_tool, scratch};
 use crate::format::Format;
+use crate::options::Options;
 use crate::protocol::WorkerError;
 use crate::tools::Tool;
 
@@ -20,10 +21,21 @@ const SVG_MIN_SIDE: f32 = 1024.0;
 
 /// Converts between picture formats.
 pub fn convert(job: &Job, rep: &mut dyn Reporter) -> WResult {
-    let (img, icc) = load(job.from, &job.input)?;
+    let pic = load(job.from, &job.input)?;
     rep.progress(0.5);
     let out = job.result_file();
-    save(&img, icc.as_deref(), job.to, lossy_source(job.from), &out)?;
+    let meta = Meta {
+        icc: pic.icc.as_deref(),
+        exif: pic.exif.as_deref().filter(|_| job.options.keep_location),
+    };
+    save(
+        &pic.img,
+        meta,
+        job.to,
+        lossy_source(job.from),
+        job.options,
+        &out,
+    )?;
     super::ensure_output(&out)
 }
 
@@ -35,16 +47,39 @@ fn lossy_source(f: Format) -> bool {
 /// Largest picture accepted, in pixels (design spec section 11).
 const MAX_PIXELS: u64 = 250_000_000;
 
-/// A decoded picture and its colour profile, if it has one.
-pub(crate) type Picture = (DynamicImage, Option<Vec<u8>>);
+/// A decoded picture with the metadata that may be carried over.
+#[derive(Debug)]
+pub(crate) struct Picture {
+    /// The pixels, already turned upright.
+    pub img: DynamicImage,
+    /// Its colour profile, if it has one.
+    pub icc: Option<Vec<u8>>,
+    /// Its EXIF block (which can hold GPS location), with the orientation
+    /// reset to upright since the pixels are turned already.
+    pub exif: Option<Vec<u8>>,
+}
+
+/// Metadata to write into a converted picture.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Meta<'a> {
+    /// Colour profile.
+    pub icc: Option<&'a [u8]>,
+    /// EXIF block; only passed when the person chose to keep location data.
+    pub exif: Option<&'a [u8]>,
+}
 
 /// Decodes a picture, applying its EXIF orientation and keeping its colour
-/// profile. HEIC and AVIF go through libheif; SVG is rendered with resvg.
-/// Other metadata, including GPS location, is never copied to the output.
+/// profile and EXIF block. HEIC and AVIF go through libheif; SVG is
+/// rendered with resvg. The caller decides whether EXIF (and so GPS
+/// location) reaches the output: only with "Remove location" off.
 pub(crate) fn load(from: Format, input: &Path) -> WResult<Picture> {
     match from {
         Format::Heic | Format::Avif => load_heif(input),
-        Format::Svg => load_svg(input).map(|i| (i, None)),
+        Format::Svg => load_svg(input).map(|img| Picture {
+            img,
+            icc: None,
+            exif: None,
+        }),
         _ => load_raster(input),
     }
 }
@@ -68,13 +103,18 @@ pub(crate) fn load_raster(input: &Path) -> WResult<Picture> {
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err(WorkerError::TooLarge);
     }
+    let mut exif = decoder.exif_metadata().ok().flatten();
     let orientation = decoder.orientation().ok();
     let icc = decoder.icc_profile().ok().flatten();
     let mut img = DynamicImage::from_decoder(decoder).map_err(map_image_err)?;
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
-    Ok((img, icc))
+    if let Some(e) = exif.as_mut() {
+        // The pixels are upright now; a kept orientation would turn them twice.
+        let _ = image::metadata::Orientation::remove_from_exif_chunk(e);
+    }
+    Ok(Picture { img, icc, exif })
 }
 
 fn map_image_err(e: image::ImageError) -> WorkerError {
@@ -166,14 +206,62 @@ fn create(out: &Path) -> WResult<BufWriter<File>> {
         .map_err(|_| WorkerError::Failed)
 }
 
-/// Encodes `img` as `to` at `out`.
+/// `webp` (as libwebp wrote it) with an EXIF chunk added, in WebP's
+/// extended layout: a VP8X header with the EXIF flag, the picture, then
+/// the EXIF chunk. `None` if `webp` isn't laid out as expected.
+pub(crate) fn webp_with_exif(
+    webp: &[u8],
+    (w, h): (u32, u32),
+    alpha: bool,
+    exif: &[u8],
+) -> Option<Vec<u8>> {
+    const EXIF_FLAG: u8 = 0x08;
+    const ALPHA_FLAG: u8 = 0x10;
+    if webp.get(..4)? != b"RIFF" || webp.get(8..12)? != b"WEBP" {
+        return None;
+    }
+    let chunks = webp.get(12..)?;
+    let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
+    if chunks.get(..4)? == b"VP8X" {
+        // Already extended (lossy with alpha): set the flag.
+        let mut c = chunks.to_vec();
+        *c.get_mut(8)? |= EXIF_FLAG;
+        out.extend_from_slice(&c);
+    } else {
+        if w == 0 || h == 0 || w > 1 << 24 || h > 1 << 24 {
+            return None;
+        }
+        out.extend_from_slice(b"VP8X");
+        out.extend_from_slice(&10u32.to_le_bytes());
+        out.push(EXIF_FLAG | if alpha { ALPHA_FLAG } else { 0 });
+        out.extend_from_slice(&[0, 0, 0]);
+        out.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+        out.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+        out.extend_from_slice(chunks);
+    }
+    out.extend_from_slice(b"EXIF");
+    out.extend_from_slice(&u32::try_from(exif.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(exif);
+    if exif.len() % 2 == 1 {
+        out.push(0);
+    }
+    let size = u32::try_from(out.len() - 8).ok()?.to_le_bytes();
+    out.get_mut(4..8)?.copy_from_slice(&size);
+    Some(out)
+}
+
+/// Encodes `img` as `to` at `out`, at the quality in `options`. EXIF in
+/// `meta` is written where the format can hold it (JPEG, PNG, WebP, AVIF).
 pub(crate) fn save(
     img: &DynamicImage,
-    icc: Option<&[u8]>,
+    meta: Meta<'_>,
     to: Format,
     lossy_ok: bool,
+    options: Options,
     out: &Path,
 ) -> WResult {
+    let Meta { icc, exif } = meta;
+    let q = options.quality;
     let mut w = create(out)?;
     match to {
         Format::Png => {
@@ -188,13 +276,19 @@ pub(crate) fn save(
                 // A profile the encoder rejects is dropped, not fatal.
                 let _ = enc.set_icc_profile(p.to_vec());
             }
+            if let Some(e) = exif {
+                let _ = enc.set_exif_metadata(e.to_vec());
+            }
             img.write_with_encoder(enc).map_err(fail)?;
         }
         Format::Jpeg => {
             let rgb = flatten(img);
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, 92);
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, q.jpeg());
             if let Some(p) = icc {
                 let _ = enc.set_icc_profile(p.to_vec());
+            }
+            if let Some(e) = exif {
+                let _ = enc.set_exif_metadata(e.to_vec());
             }
             enc.write_image(
                 &rgb,
@@ -207,26 +301,36 @@ pub(crate) fn save(
         Format::Webp => {
             let rgba = img.to_rgba8();
             let enc = webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height());
-            let mem = if lossy_ok {
-                enc.encode(88.0)
+            // Lossless sources stay lossless, except when the person asked
+            // for smaller files.
+            let mem = if lossy_ok || q == crate::options::Quality::Smaller {
+                enc.encode(q.webp())
             } else {
                 enc.encode_lossless()
             };
             if mem.is_empty() {
                 return Err(WorkerError::Failed);
             }
-            w.write_all(&mem).map_err(fail)?;
+            let alpha = img.color().has_alpha();
+            match exif.and_then(|e| webp_with_exif(&mem, rgba.dimensions(), alpha, e)) {
+                Some(with) => w.write_all(&with).map_err(fail)?,
+                None => w.write_all(&mem).map_err(fail)?,
+            }
         }
         Format::Avif => {
             let rgba = img.to_rgba8();
-            image::codecs::avif::AvifEncoder::new_with_speed_quality(&mut w, 8, 82)
-                .write_image(
-                    &rgba,
-                    rgba.width(),
-                    rgba.height(),
-                    image::ExtendedColorType::Rgba8,
-                )
-                .map_err(fail)?;
+            let mut enc =
+                image::codecs::avif::AvifEncoder::new_with_speed_quality(&mut w, 8, q.avif());
+            if let Some(e) = exif {
+                let _ = enc.set_exif_metadata(e.to_vec());
+            }
+            enc.write_image(
+                &rgba,
+                rgba.width(),
+                rgba.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(fail)?;
         }
         Format::Gif => {
             let rgba = img.to_rgba8();
@@ -284,24 +388,34 @@ fn fail<E>(_: E) -> WorkerError {
 /// Puts a picture on one PDF page.
 pub fn to_pdf(job: &Job, rep: &mut dyn Reporter) -> WResult {
     let raw = std::fs::read(&job.input).map_err(|_| WorkerError::Failed)?;
-    let (img, _) = load(job.from, &job.input)?;
+    let img = load(job.from, &job.input)?.img;
     rep.progress(0.5);
     let (w, h) = (img.width(), img.height());
-    let stream = if job.from == Format::Jpeg
+    // Keep the original JPEG data: no quality loss at all. Its EXIF and
+    // XMP blocks go unless the person keeps location data, or the PDF would
+    // carry the photo's GPS position. Data that can't be cleaned is
+    // re-encoded below instead.
+    let passthrough = (job.from == Format::Jpeg
         && jpeg_passthrough_ok(&raw, &img)
-        && !needs_rotation(&job.input)
-    {
-        // Keep the original JPEG bytes: no quality loss at all.
-        let gray = !img.color().has_color();
+        && !needs_rotation(&job.input))
+    .then(|| {
+        if job.options.keep_location {
+            Some(raw.clone())
+        } else {
+            strip_jpeg_metadata(&raw)
+        }
+    })
+    .flatten();
+    let stream = if let Some(data) = passthrough {
         ImageStream {
             filter: "DCTDecode",
-            data: raw,
-            gray,
+            data,
+            gray: !img.color().has_color(),
         }
     } else if lossy_source(job.from) {
         let rgb = flatten(&img);
         let mut data = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 92)
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, job.options.quality.jpeg())
             .write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
             .map_err(|_| WorkerError::Failed)?;
         ImageStream {
@@ -345,6 +459,51 @@ fn needs_rotation(input: &Path) -> bool {
             .map_or(true, |o| o != image::metadata::Orientation::NoTransforms),
         None => true,
     }
+}
+
+/// `raw` without its APP1 (EXIF, XMP) and APP13 (IPTC) segments, which
+/// can hold location data. Colour (APP2 ICC, APP14 Adobe) and the picture
+/// itself are kept byte for byte. `None` when the segments before the
+/// picture data can't be followed: then nothing is known to be clean.
+pub(crate) fn strip_jpeg_metadata(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(raw.len());
+    out.extend_from_slice(raw.get(..2).filter(|s| *s == [0xFF, 0xD8])?);
+    let mut i = 2;
+    loop {
+        let (0xFF, marker) = (*raw.get(i)?, *raw.get(i + 1)?) else {
+            return None;
+        };
+        match marker {
+            // Fill byte.
+            0xFF => i += 1,
+            // Start of scan: the rest is the picture.
+            0xDA => break,
+            0xC0..=0xFE => {
+                let len = raw.get(i + 2..i + 4)?;
+                let len = usize::from(u16::from_be_bytes([*len.first()?, *len.get(1)?]));
+                let end = i.checked_add(2 + len).filter(|_| len >= 2)?;
+                let segment = raw.get(i..end)?;
+                if !matches!(marker, 0xE1 | 0xED) {
+                    out.extend_from_slice(segment);
+                }
+                i = end;
+            }
+            _ => return None,
+        }
+    }
+    let rest = raw.get(i..)?;
+    // In the picture data a 0xFF byte is followed by 0x00 (stuffing), a
+    // restart marker or a real marker; progressive files carry several
+    // scans with markers between them. An APP1/APP13 there would slip
+    // through, so such a file is refused (and re-encoded) instead.
+    if rest
+        .windows(2)
+        .any(|m| m == [0xFF, 0xE1] || m == [0xFF, 0xED])
+    {
+        return None;
+    }
+    out.extend_from_slice(rest);
+    Some(out)
 }
 
 /// Reads the component count from the first SOF marker.
@@ -533,5 +692,266 @@ mod tests {
         assert_eq!(jpeg_components(&buf), Some(3));
         assert_eq!(jpeg_size(&buf), Some((7, 5)));
         assert_eq!(jpeg_components(b"\xFF\xD8garbage"), None);
+    }
+
+    /// A little-endian EXIF block: orientation 6 (turned right) and a GPS
+    /// folder holding "N" for the latitude reference.
+    fn exif_with_gps() -> Vec<u8> {
+        let mut t = b"II*\0".to_vec();
+        t.extend_from_slice(&8u32.to_le_bytes());
+        // IFD0 at 8: two entries.
+        t.extend_from_slice(&2u16.to_le_bytes());
+        t.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+        t.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        t.extend_from_slice(&1u32.to_le_bytes());
+        t.extend_from_slice(&[6, 0, 0, 0]);
+        t.extend_from_slice(&0x8825u16.to_le_bytes()); // GPS IFD pointer
+        t.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        t.extend_from_slice(&1u32.to_le_bytes());
+        t.extend_from_slice(&38u32.to_le_bytes());
+        t.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+        // GPS IFD at 38: GPSLatitudeRef = "N".
+        t.extend_from_slice(&1u16.to_le_bytes());
+        t.extend_from_slice(&0x0001u16.to_le_bytes());
+        t.extend_from_slice(&2u16.to_le_bytes()); // ASCII
+        t.extend_from_slice(&2u32.to_le_bytes());
+        t.extend_from_slice(&[b'N', 0, 0, 0]);
+        t.extend_from_slice(&0u32.to_le_bytes());
+        t
+    }
+
+    /// A 4x2 JPEG photo carrying [`exif_with_gps`].
+    fn photo(dir: &Path) -> std::path::PathBuf {
+        let img = image::RgbImage::from_fn(4, 2, |x, _| image::Rgb([x as u8 * 60, 90, 200]));
+        let mut data = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90);
+        enc.set_exif_metadata(exif_with_gps()).unwrap();
+        enc.write_image(img.as_raw(), 4, 2, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let p = dir.join("photo.jpg");
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+
+    fn job(dir: &Path, input: &Path, to: Format, options: Options) -> Job {
+        let out = tempfile::tempdir_in(dir).unwrap().keep();
+        Job {
+            from: Format::Jpeg,
+            to,
+            input: input.to_owned(),
+            out_dir: out,
+            title: "Photo".into(),
+            options,
+        }
+    }
+
+    struct Quiet;
+    impl Reporter for Quiet {
+        fn send(&mut self, _: crate::protocol::Message) {}
+    }
+
+    fn exif_of(path: &Path) -> Option<Vec<u8>> {
+        let mut d = ImageReader::open(path)
+            .unwrap()
+            .with_guessed_format()
+            .unwrap()
+            .into_decoder()
+            .unwrap();
+        d.exif_metadata().unwrap()
+    }
+
+    fn holds_gps(exif: &[u8]) -> bool {
+        exif.windows(2).any(|w| w == 0x8825u16.to_le_bytes())
+    }
+
+    #[test]
+    fn location_is_removed_by_default_and_kept_on_request() {
+        let d = tempfile::tempdir().unwrap();
+        let src = photo(d.path());
+        assert!(exif_of(&src).is_some_and(|e| holds_gps(&e)), "fixture");
+        for to in [Format::Png, Format::Jpeg, Format::Webp] {
+            let j = job(d.path(), &src, to, Options::default());
+            convert(&j, &mut Quiet).unwrap();
+            let out = j.result_file();
+            assert_eq!(exif_of(&out), None, "{to:?}: no EXIF, so no location");
+            // The pixels were turned upright (orientation 6 swaps the sides).
+            assert_eq!(image::image_dimensions(&out).unwrap(), (2, 4), "{to:?}");
+
+            let keep = Options {
+                keep_location: true,
+                ..Options::default()
+            };
+            let j = job(d.path(), &src, to, keep);
+            convert(&j, &mut Quiet).unwrap();
+            let out = j.result_file();
+            let exif = exif_of(&out).expect("EXIF kept");
+            assert!(holds_gps(&exif), "{to:?}: location kept");
+            assert_eq!(
+                image::metadata::Orientation::from_exif_chunk(&exif),
+                Some(image::metadata::Orientation::NoTransforms),
+                "{to:?}: upright pixels are not turned again"
+            );
+            assert_eq!(image::image_dimensions(&out).unwrap(), (2, 4), "{to:?}");
+        }
+    }
+
+    #[test]
+    fn webp_carries_exif_in_every_layout() {
+        let exif = exif_with_gps();
+        let read = |data: &[u8]| {
+            let mut d = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(data)).unwrap();
+            let exif = d.exif_metadata().unwrap();
+            let img = DynamicImage::from_decoder(d).unwrap();
+            (exif, (img.width(), img.height()))
+        };
+        // Lossless (VP8L), lossy (VP8), and lossy with alpha (VP8X + ALPH).
+        let opaque = image::RgbaImage::from_pixel(5, 3, image::Rgba([10, 200, 30, 255]));
+        let clear = image::RgbaImage::from_pixel(5, 3, image::Rgba([10, 200, 30, 90]));
+        for (img, lossy) in [(&opaque, false), (&opaque, true), (&clear, true)] {
+            let enc = webp::Encoder::from_rgba(img, 5, 3);
+            let mem = if lossy {
+                enc.encode(80.0)
+            } else {
+                enc.encode_lossless()
+            };
+            let alpha = img.pixels().any(|p| p.0[3] < 255);
+            let with = webp_with_exif(&mem, (5, 3), alpha, &exif).unwrap();
+            let (got, dims) = read(&with);
+            assert_eq!(got.as_deref(), Some(exif.as_slice()), "lossy {lossy}");
+            assert_eq!(dims, (5, 3));
+        }
+        assert_eq!(webp_with_exif(b"not webp", (1, 1), false, &exif), None);
+    }
+
+    #[test]
+    fn jpeg_in_pdf_loses_its_location() {
+        let d = tempfile::tempdir().unwrap();
+        let src = photo(d.path());
+        let raw = std::fs::read(&src).unwrap();
+        let stripped = strip_jpeg_metadata(&raw).unwrap();
+        assert!(!stripped.windows(6).any(|w| w == b"Exif\0\0"));
+        assert!(stripped.len() < raw.len());
+        // The picture itself is untouched.
+        let a = image::load_from_memory(&raw).unwrap().to_rgb8();
+        let b = image::load_from_memory(&stripped).unwrap().to_rgb8();
+        assert_eq!(a, b);
+        // Not a JPEG, or cut short: refused (the caller re-encodes), never
+        // a panic, never a half-cleaned file.
+        assert_eq!(strip_jpeg_metadata(b"abc"), None);
+        for cut in [2, 3, 10, 30] {
+            assert_eq!(strip_jpeg_metadata(&raw[..cut]), None, "{cut}");
+        }
+        // An EXIF block after the first scan (as between the scans of a
+        // progressive JPEG) is caught too.
+        let mut late = stripped.clone();
+        let eoi = late.len() - 2;
+        let mut app1 = vec![0xFF, 0xE1, 0x00, 0x0A];
+        app1.extend_from_slice(b"Exif\0\0GP");
+        late.splice(eoi..eoi, app1);
+        assert_eq!(strip_jpeg_metadata(&late), None);
+        let mut iptc = stripped.clone();
+        iptc.splice(eoi..eoi, [0xFF, 0xED, 0x00, 0x04, 0x38, 0x42]);
+        assert_eq!(strip_jpeg_metadata(&iptc), None);
+        let mut bad_len = raw.clone();
+        bad_len[4] = 0;
+        bad_len[5] = 1;
+        assert_eq!(strip_jpeg_metadata(&bad_len), None);
+        // End to end: the PDF holds the photo without its GPS block, unless
+        // the person keeps location data. (Orientation 6 means the photo is
+        // re-encoded upright; use an upright copy to test the pass-through.)
+        let upright = {
+            let mut e = exif_with_gps();
+            let _ = image::metadata::Orientation::remove_from_exif_chunk(&mut e);
+            let img = image::RgbImage::from_fn(4, 2, |x, _| image::Rgb([x as u8 * 60, 90, 200]));
+            let mut data = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90);
+            enc.set_exif_metadata(e).unwrap();
+            enc.write_image(img.as_raw(), 4, 2, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            let p = d.path().join("upright.jpg");
+            std::fs::write(&p, data).unwrap();
+            p
+        };
+        let has_exif = |b: &[u8]| b.windows(6).any(|w| w == b"Exif\0\0");
+        let j = job(d.path(), &upright, Format::Pdf, Options::default());
+        to_pdf(&j, &mut Quiet).unwrap();
+        assert!(!has_exif(&std::fs::read(j.result_file()).unwrap()));
+        let keep = Options {
+            keep_location: true,
+            ..Options::default()
+        };
+        let j = job(d.path(), &upright, Format::Pdf, keep);
+        to_pdf(&j, &mut Quiet).unwrap();
+        assert!(has_exif(&std::fs::read(j.result_file()).unwrap()));
+    }
+
+    #[test]
+    fn quality_changes_the_file() {
+        use crate::options::Quality;
+        let d = tempfile::tempdir().unwrap();
+        let img = image::RgbImage::from_fn(96, 96, |x, y| {
+            image::Rgb([
+                (x * 7 % 251) as u8,
+                (y * 13 % 241) as u8,
+                ((x ^ y) * 3) as u8,
+            ])
+        });
+        let png = d.path().join("noise.png");
+        img.save(&png).unwrap();
+        let size = |to, quality| {
+            let mut j = job(
+                d.path(),
+                &png,
+                to,
+                Options {
+                    quality,
+                    keep_location: false,
+                },
+            );
+            j.from = Format::Png;
+            convert(&j, &mut Quiet).unwrap();
+            std::fs::metadata(j.result_file()).unwrap().len()
+        };
+        // WebP from a lossless source is lossless unless smaller files are
+        // asked for. A photo-like (noisy) picture shows the difference.
+        let mut seed = 7u32;
+        let photo = image::RgbImage::from_fn(96, 96, |x, y| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = (seed >> 27) as u8;
+            image::Rgb([(x * 2) as u8 + n, (y * 2) as u8 + n, 120 + n])
+        });
+        let noisy = d.path().join("photo.png");
+        photo.save(&noisy).unwrap();
+        let webp = |quality| {
+            let mut j = job(
+                d.path(),
+                &noisy,
+                Format::Webp,
+                Options {
+                    quality,
+                    keep_location: false,
+                },
+            );
+            j.from = Format::Png;
+            convert(&j, &mut Quiet).unwrap();
+            std::fs::read(j.result_file()).unwrap()
+        };
+        let (s, b, x) = (
+            webp(Quality::Smaller),
+            webp(Quality::Balanced),
+            webp(Quality::Best),
+        );
+        assert_eq!(b, x, "lossless at Balanced and Best");
+        let lossless = |w: &[u8]| w.windows(4).any(|c| c == b"VP8L");
+        assert!(lossless(&b) && !lossless(&s), "Smaller goes lossy");
+        assert!(s.len() < b.len(), "{} < {}", s.len(), b.len());
+        for to in [Format::Jpeg, Format::Avif] {
+            let (s, b, x) = (
+                size(to, Quality::Smaller),
+                size(to, Quality::Balanced),
+                size(to, Quality::Best),
+            );
+            assert!(s < b && b < x, "{to:?}: {s} < {b} < {x}");
+        }
     }
 }

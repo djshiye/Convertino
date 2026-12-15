@@ -5,10 +5,16 @@
 //! small key file under the user's config folder. Neither route can fail the
 //! app: a missing or damaged store means defaults. Nothing else is stored,
 //! and `last-targets` holds format ids only, never file names.
+//!
+//! The ring and the Preferences window each keep a copy, so every change is
+//! a read-modify-write of the store ([`Settings::modify`]): saving a whole
+//! old copy would undo what the other one changed since.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use convertino_core::Options;
+pub use convertino_core::Quality;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
@@ -35,18 +41,6 @@ pub enum OnConflict {
     Ask,
 }
 
-/// The quality preset for images and video.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Quality {
-    /// Smaller files.
-    Smaller,
-    /// A balance (default).
-    #[default]
-    Balanced,
-    /// Best quality.
-    Best,
-}
-
 /// Stored preferences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -57,7 +51,7 @@ pub struct Settings {
     pub ask_output: bool,
     /// What to do when the name is taken.
     pub on_conflict: OnConflict,
-    /// Remove location data from photos (on by default).
+    /// Remove location data from photos and videos (on by default).
     pub strip_location: bool,
     /// Image and video quality.
     pub quality: Quality,
@@ -160,10 +154,38 @@ impl Settings {
     }
 
     /// Saves the settings. Failure is not fatal: defaults apply next time.
-    pub fn save(&self) {
+    fn save(&self) {
         match schema_settings() {
             Some(s) => self.to_gsettings(&s),
             None => self.to_keyfile(&path()),
+        }
+    }
+
+    /// Applies `change` to the settings as stored now, saves them if that
+    /// changed anything, and returns them.
+    pub fn modify(change: impl FnOnce(&mut Settings)) -> Settings {
+        Self::modify_in(Self::load, Self::save, change)
+    }
+
+    fn modify_in(
+        load: impl FnOnce() -> Settings,
+        save: impl FnOnce(&Settings),
+        change: impl FnOnce(&mut Settings),
+    ) -> Settings {
+        let mut s = load();
+        let before = s.clone();
+        change(&mut s);
+        if s != before {
+            save(&s);
+        }
+        s
+    }
+
+    /// The choices a conversion is made with.
+    pub fn options(&self) -> Options {
+        Options {
+            quality: self.quality,
+            keep_location: !self.strip_location,
         }
     }
 
@@ -172,8 +194,9 @@ impl Settings {
         self.last_targets.get(from).cloned()
     }
 
-    /// Remembers that `from` was converted to `to`, and saves. Ids that are
-    /// not plain format ids are ignored, so no file name can end up here.
+    /// Remembers that `from` was converted to `to` (save with
+    /// [`Settings::modify`]). Ids that are not plain format ids are
+    /// ignored, so no file name can end up here.
     pub fn set_last_target(&mut self, from: &str, to: &str) {
         if !valid_id(from) || !valid_id(to) {
             return;
@@ -181,11 +204,7 @@ impl Settings {
         if !self.last_targets.contains_key(from) && self.last_targets.len() >= MAX_TARGETS {
             return;
         }
-        if self.last_targets.get(from).is_some_and(|t| t == to) {
-            return;
-        }
         self.last_targets.insert(from.to_owned(), to.to_owned());
-        self.save();
     }
 
     // ----- GSettings ------------------------------------------------------
@@ -306,19 +325,11 @@ fn conflict_id(c: OnConflict) -> &'static str {
 }
 
 fn quality_from(id: &str) -> Quality {
-    match id {
-        "smaller" => Quality::Smaller,
-        "best" => Quality::Best,
-        _ => Quality::Balanced,
-    }
+    Quality::from_id(id).unwrap_or_default()
 }
 
 fn quality_id(q: Quality) -> &'static str {
-    match q {
-        Quality::Smaller => "smaller",
-        Quality::Balanced => "balanced",
-        Quality::Best => "best",
-    }
+    q.id()
 }
 
 /// The Downloads folder, created if needed; the home folder as a last resort.
@@ -458,6 +469,49 @@ mod tests {
         s.to_gsettings(&store);
         assert_eq!(Settings::from_gsettings(&store), s);
         println!("gsettings-inner-ran");
+    }
+
+    /// The ring and the Preferences window each hold a copy. A change made
+    /// through one must never undo a change made through the other.
+    #[test]
+    fn copies_never_undo_each_other() {
+        let file = temp_file("modify");
+        let _ = std::fs::remove_file(&file);
+        let load = || Settings::from_keyfile(&file);
+        let save = |s: &Settings| s.to_keyfile(&file);
+        // Both windows open with the same settings.
+        let ring_copy = load();
+        let prefs_copy = load();
+        // The ring learns a last target.
+        Settings::modify_in(load, save, |s| s.set_last_target("heic", "jpeg"));
+        // Preferences then changes the quality.
+        let after = Settings::modify_in(load, save, |s| s.quality = Quality::Best);
+        assert_eq!(after.last_target("heic").as_deref(), Some("jpeg"));
+        assert_eq!(load().quality, Quality::Best);
+        // And the ring's next target keeps the new quality.
+        Settings::modify_in(load, save, |s| s.set_last_target("png", "webp"));
+        let now = load();
+        assert_eq!(now.quality, Quality::Best);
+        assert_eq!(now.last_target("heic").as_deref(), Some("jpeg"));
+        assert_eq!(now.last_target("png").as_deref(), Some("webp"));
+        assert_ne!(now, ring_copy);
+        assert_ne!(now, prefs_copy);
+        // No change, no write.
+        let wrote = std::cell::Cell::new(false);
+        Settings::modify_in(load, |_| wrote.set(true), |s| s.quality = Quality::Best);
+        assert!(!wrote.get());
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn preferences_become_conversion_options() {
+        let mut s = Settings::default();
+        assert_eq!(s.options(), Options::default(), "location removed");
+        s.strip_location = false;
+        s.quality = Quality::Smaller;
+        let o = s.options();
+        assert!(o.keep_location);
+        assert_eq!(o.quality, Quality::Smaller);
     }
 
     #[test]

@@ -28,6 +28,7 @@ fn convert(input: &Path, to: Format, folder: &Path) -> Result<Outcome, ConvertEr
             to,
             folder: Some(folder.to_owned()),
             replace: false,
+            options: Default::default(),
         },
         &mut |_| {},
         &CancelToken::new(),

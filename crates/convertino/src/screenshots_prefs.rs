@@ -25,7 +25,7 @@ pub fn run(app: adw::Application) {
     }
     glib::spawn_future_local(async move {
         let pause = |ms| glib::timeout_future(Duration::from_millis(ms));
-        let win = prefs::window(&app, Settings::default(), |_| {});
+        let win = prefs::window(&app, Settings::default(), |_: crate::prefs::Change<'_>| {});
         win.present();
         pause(800).await;
         capture(win.upcast_ref(), &dir, "prefs");

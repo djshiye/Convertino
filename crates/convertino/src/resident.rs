@@ -171,8 +171,9 @@ pub fn rss_bytes() -> Option<u64> {
 }
 
 /// Watches the full app: once every window has been hidden for
-/// `IDLE_DROP`, no conversion runs, and the process is over budget, it goes
-/// light. `busy` reports a running conversion.
+/// `IDLE_DROP`, the ring holds nothing unseen, and the process is over
+/// budget, it goes light. `busy` reports a running conversion or a result
+/// the person hasn't seen yet (the light app would open an empty ring).
 pub struct IdleDrop {
     app: gtk::Application,
     busy: Box<dyn Fn() -> bool>,

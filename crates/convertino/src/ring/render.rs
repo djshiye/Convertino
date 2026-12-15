@@ -356,13 +356,10 @@ pub(super) fn success_text(s: &State, downloads: &std::path::Path) -> (String, S
             };
             (model::file_name(&one.output), place)
         }
-        many => {
-            let folder = s.folder.clone().unwrap_or_else(|| downloads.to_path_buf());
-            (
-                format!("{} files converted", many.len()),
-                model::saved_in(&folder, Some(downloads)),
-            )
-        }
+        many => (
+            format!("{} files converted", many.len()),
+            model::saved_in_many(s.folder.as_deref(), Some(downloads)),
+        ),
     }
 }
 

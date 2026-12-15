@@ -11,7 +11,7 @@ impl Ring {
         if paths.is_empty() {
             return;
         }
-        if paths.len() > model::MAX_FILES {
+        if paths.len() > model::MAX_FILES && !self.is_busy() {
             self.show_error(
                 "Too many files".into(),
                 "Drop up to 100 files at a time.".into(),
@@ -20,6 +20,14 @@ impl Ring {
             return;
         }
         let started = Instant::now();
+        let busy = self.is_busy();
+        let Some(ticket) = self.0.state.borrow_mut().loads.begin(busy) else {
+            // The running conversion owns the loaded files until it ends.
+            self.0.toasts.add_toast(adw::Toast::new(
+                "Wait for this conversion to finish, then add more files",
+            ));
+            return;
+        };
         let weak = self.weak();
         glib::spawn_future_local(async move {
             let detected = gio::spawn_blocking(move || {
@@ -37,6 +45,11 @@ impl Ring {
                 return;
             };
             let r = Ring(i);
+            // A newer load, or a conversion started meanwhile, wins.
+            let busy = r.is_busy();
+            if !r.0.state.borrow().loads.accepts(ticket, busy) {
+                return;
+            }
             r.time_to_paint("drop to wedges", started);
             r.0.state.borrow_mut().loaded_at = Some(started);
             r.loaded(detected);
@@ -169,13 +182,13 @@ impl Ring {
     /// Preferences say so, and about a taken name when they say so.
     pub(super) fn convert(&self, target: Format) {
         let from = self.0.state.borrow().files.first().map(|f| f.format);
-        let (ask, place) = {
-            let mut st = self.0.settings.borrow_mut();
+        let st = Settings::modify(|s| {
             if let Some(from) = from {
-                st.set_last_target(from.id(), target.id());
+                s.set_last_target(from.id(), target.id());
             }
-            (st.ask_output, st.output)
-        };
+        });
+        let (ask, place) = (st.ask_output, st.output);
+        self.0.settings.replace(st);
         let folder = match place {
             OutputPlace::Downloads => Some(self.downloads()),
             OutputPlace::NextToOriginal => None,
@@ -259,9 +272,12 @@ impl Ring {
         dialog.present(Some(&self.0.window));
     }
 
-    /// Runs the conversion. `folder` `None` means next to each original.
+    /// Runs the conversion. `folder` `None` means next to each original;
+    /// where that folder can't be written, the result goes to Downloads.
     pub(super) fn start(&self, target: Format, folder: Option<PathBuf>, replace: bool) {
         let files = self.0.state.borrow().files.clone();
+        let options = self.0.settings.borrow().options();
+        let downloads = self.downloads();
         let token = CancelToken::new();
         {
             let mut s = self.0.state.borrow_mut();
@@ -269,6 +285,8 @@ impl Ring {
             s.started = Some(Instant::now());
             s.outputs.clear();
             s.failures.clear();
+            s.folder = None;
+            s.moved = 0;
             s.last_announced = None;
         }
         self.set_phase(Phase::Converting {
@@ -284,25 +302,39 @@ impl Ring {
                 if token.is_cancelled() {
                     break;
                 }
-                let req = Request {
+                let mut req = Request {
                     input: f.path.clone(),
                     to: target,
                     folder: folder.clone(),
                     replace,
+                    options,
                 };
                 let progress_tx = tx.clone();
                 let mut last = Instant::now() - Duration::from_secs(1);
-                let result = engine.convert(
-                    &req,
-                    &mut |fraction| {
-                        if last.elapsed() > Duration::from_millis(50) || fraction >= 1.0 {
-                            last = Instant::now();
-                            let _ = progress_tx.send_blocking(Msg::Progress { index, fraction });
-                        }
-                    },
-                    &token,
-                );
-                if tx.send_blocking(Msg::Finished { index, result }).is_err() {
+                let mut progress = |fraction: f32| {
+                    if last.elapsed() > Duration::from_millis(50) || fraction >= 1.0 {
+                        last = Instant::now();
+                        let _ = progress_tx.send_blocking(Msg::Progress { index, fraction });
+                    }
+                };
+                let mut result = engine.convert(&req, &mut progress, &token);
+                let mut moved = false;
+                if folder.is_none() && result == Err(ConvertError::FolderNotWritable) {
+                    // Next to the original is not writable here (a read-only
+                    // disk, or Flatpak's per-file document folder): Downloads.
+                    req.folder = Some(downloads.clone());
+                    req.replace = false;
+                    result = engine.convert(&req, &mut progress, &token);
+                    moved = result.is_ok();
+                }
+                if tx
+                    .send_blocking(Msg::Finished {
+                        index,
+                        result,
+                        moved,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -333,7 +365,11 @@ impl Ring {
                 self.render_progress_only(target, overall, index + 1);
                 self.announce_progress(overall);
             }
-            Msg::Finished { index, result } => {
+            Msg::Finished {
+                index,
+                result,
+                moved,
+            } => {
                 let name = self
                     .0
                     .state
@@ -345,7 +381,7 @@ impl Ring {
                 let mut s = self.0.state.borrow_mut();
                 match result {
                     Ok(o) => {
-                        s.folder = o.output.parent().map(PathBuf::from);
+                        s.moved += usize::from(moved);
                         s.outputs.push(o);
                     }
                     Err(e) => s.failures.push((name, e)),
@@ -402,23 +438,32 @@ impl Ring {
 
     pub(super) fn finished(&self) {
         let visible = self.0.window.is_visible();
-        let (ok, failed, cancelled) = {
-            let s = self.0.state.borrow();
-            let cancelled = s
-                .failures
-                .iter()
-                .any(|(_, e)| *e == ConvertError::Cancelled);
-            (s.outputs.len(), s.failures.len(), cancelled)
+        let (ok, failed, end, total, moved) = {
+            let mut s = self.0.state.borrow_mut();
+            let asked = s.cancel.take().is_some_and(|t| t.is_cancelled());
+            let errors: Vec<ConvertError> = s.failures.iter().map(|(_, e)| e.clone()).collect();
+            s.folder = model::common_folder(s.outputs.iter().map(|o| o.output.as_path()));
+            let end = model::run_end(s.outputs.len(), &errors, asked);
+            (
+                s.outputs.len(),
+                s.failures.len(),
+                end,
+                s.files.len(),
+                s.moved,
+            )
         };
-        self.0.state.borrow_mut().cancel = None;
-        if cancelled {
+        if let model::End::Cancelled { saved } = end {
             self.set_phase(Phase::Menu);
             self.focus_default();
-            self.0
-                .toasts
-                .add_toast(adw::Toast::new("Conversion cancelled"));
-            self.announce("Conversion cancelled.", false);
+            let note = model::cancelled_note(saved, total);
+            self.0.toasts.add_toast(adw::Toast::new(&note));
+            self.announce(&format!("{note}."), false);
             return;
+        }
+        if moved > 0 {
+            self.0.toasts.add_toast(adw::Toast::new(
+                "Saved in Downloads, as the original's folder can't be written to",
+            ));
         }
         if failed == 0 {
             self.set_phase(Phase::Success);
