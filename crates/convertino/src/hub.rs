@@ -278,7 +278,12 @@ mod imp {
                     }
                 }
             }
-            if let Some(edge) = col.outline {
+            // The progress track already marks the hub's edge; an outline
+            // beside it would read as a double ring.
+            if let Some(edge) = col
+                .outline
+                .filter(|_| !matches!(self.mode.get(), HubMode::Progress(_)))
+            {
                 snapshot.append_stroke(&circle(r - 0.5 * s), &gsk::Stroke::new(s), &edge);
             }
             if let Some(content) = self.content.borrow().as_ref() {

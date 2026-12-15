@@ -249,7 +249,8 @@ order.
 ### 5.4 High contrast and large text
 
 - With `AdwStyleManager:high-contrast`, wedges and the hub get a 1 px
-  `--border-color` outline (the hub's keeps a plain result hub readable), gaps become 2 px `--window-fg-color` lines, and faded wedges use
+  `--border-color` outline (the hub's keeps a plain result hub readable;
+  it is left out while converting, where the progress track marks the edge), gaps become 2 px `--window-fg-color` lines, and faded wedges use
   60% instead of 38%.
 - Large Text scales the ring 1.25× and the labels with it. If a label still
   does not fit its wedge, the selected wedge's second line ("Photos, small")
@@ -276,7 +277,9 @@ Symbolic icons from the Adwaita icon theme only, recoloured with
 `folder-download-symbolic`, `object-select-symbolic`,
 `dialog-error-symbolic`.
 The PDF family uses `x-office-document-symbolic` with the label "PDF". The
-mockup icons are hand-drawn stand-ins for these.
+mockup icons are hand-drawn stand-ins for these: the "!" in mockup 07, for
+example, stands in for `dialog-error-symbolic`, which Adwaita draws as a
+minus sign in a circle.
 
 File previews never touch the host thumbnail cache (a Flatpak can't see
 it, and adding `xdg-cache/thumbnails` would widen access for no good reason),
