@@ -260,7 +260,8 @@ fn cell_from(d: &Data) -> Cell {
             None => Cell::Number(dt.as_f64()),
         },
         Data::DateTimeIso(s) | Data::DurationIso(s) => Cell::Date(s.clone()),
-        Data::Error(_) => Cell::Text("#ERROR".into()),
+        // The error itself, "#N/A" or "#DIV/0!", as every spreadsheet shows it.
+        Data::Error(e) => Cell::Text(e.to_string()),
     }
 }
 
@@ -459,6 +460,18 @@ pub(crate) fn looks_like_header(rows: &[Vec<Cell>]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_cells_keep_their_error() {
+        use calamine::CellErrorType;
+        for (e, text) in [
+            (CellErrorType::NA, "#N/A"),
+            (CellErrorType::Div0, "#DIV/0!"),
+            (CellErrorType::Ref, "#REF!"),
+        ] {
+            assert_eq!(cell_from(&Data::Error(e)), Cell::Text(text.into()));
+        }
+    }
 
     fn sheet(name: &str, rows: &[&[&str]]) -> Sheet {
         Sheet {
