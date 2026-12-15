@@ -54,6 +54,22 @@ pub struct Glyph {
 pub struct Para {
     pub text: String,
     pub glyphs: Vec<Glyph>,
+    /// The paragraph reads right to left (its first strong letter is
+    /// Hebrew, Arabic and the like), so its lines sit at the right edge.
+    pub rtl: bool,
+}
+
+impl Para {
+    /// Where a line `width` wide starts in a column at `x`, `w` wide:
+    /// right-to-left paragraphs sit at the right edge, unless a list marker
+    /// on the left starts them.
+    pub fn line_x(&self, x: f32, w: f32, width: f32, marker: bool) -> f32 {
+        if self.rtl && !marker {
+            x + (w - width).max(0.0)
+        } else {
+            x
+        }
+    }
 }
 
 /// A line: a range of glyphs and its width without trailing spaces.
@@ -109,10 +125,16 @@ impl<'a> Shaper<'a> {
             &self.set.sans
         };
         let first = main.get(slot(s.bold, s.italic)).copied().unwrap_or(0);
-        let chain = [first, self.set.sans[0], self.set.mono[0]];
-        let found = chain
+        let (head, tail) = if s.mono {
+            ([first, self.set.mono[0]], self.set.sans[0])
+        } else {
+            ([first, self.set.sans[0]], self.set.mono[0])
+        };
+        // Body text tries proper fallback fonts before the monospaced one.
+        let found = head
             .iter()
             .chain(self.set.fallbacks.iter())
+            .chain(std::iter::once(&tail))
             .copied()
             .find(|&i| self.has(i, c));
         let i = found.unwrap_or(first);
@@ -160,6 +182,8 @@ impl<'a> Shaper<'a> {
         }
         let opps: Vec<usize> = linebreaks(&para.text).map(|(o, _)| o).collect();
         let levels = bidi_levels(&para.text);
+        para.rtl =
+            unicode_bidi::get_base_direction(para.text.as_str()) == unicode_bidi::Direction::Rtl;
         for (font, si, a, b) in split_levels(&runs, &levels) {
             let Some(span) = spans.get(si) else { continue };
             if font == usize::MAX {

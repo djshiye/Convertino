@@ -508,7 +508,8 @@ impl<'s, 'f> Layouter<'s, 'f> {
                 continue;
             }
             for l in lines.iter().skip(idx).take(take) {
-                self.line(&para.glyphs, *l, ctx.x, size, lh);
+                let x = para.line_x(ctx.x, ctx.w, l.width, self.marker.is_some());
+                self.line(&para.glyphs, *l, x, size, lh);
             }
             idx += take;
             if idx < lines.len() {

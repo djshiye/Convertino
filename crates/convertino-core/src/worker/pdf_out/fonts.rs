@@ -327,9 +327,10 @@ impl FontSet {
     }
 
     fn lacks(&self, c: char) -> bool {
-        let main = [self.sans[0], self.mono[0]];
-        !main
-            .iter()
+        // Only the body font counts: a monospaced font that happens to
+        // hold a script (DejaVu Sans Mono has unjoined Arabic) must not stop
+        // a proper font for it from being loaded.
+        !std::iter::once(&self.sans[0])
             .chain(self.fallbacks.iter())
             .any(|i| self.files.get(*i).is_some_and(|f| covers(f, c)))
     }
@@ -345,12 +346,19 @@ impl FontSet {
             return;
         }
         let mut order: Vec<&PathBuf> = paths.iter().collect();
+        // Preferred families first, and within each the plain upright face
+        // before bold, italic, condensed or monospaced ones.
         let rank = |p: &PathBuf| {
             let s = norm(p.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
-            FALLBACKS
+            let family = FALLBACKS
                 .iter()
                 .position(|f| s.starts_with(f))
-                .unwrap_or(FALLBACKS.len())
+                .unwrap_or(FALLBACKS.len());
+            let styled = ["bold", "italic", "oblique", "condensed", "mono", "light"]
+                .iter()
+                .filter(|w| s.contains(*w))
+                .count();
+            (family, styled)
         };
         order.sort_by_key(|p| rank(p));
         for p in order.into_iter().take(MAX_FALLBACK_READS) {

@@ -21,6 +21,18 @@ struct Used<'a> {
     remap: GlyphRemapper,
     /// New glyph number to the text it stands for.
     unicode: BTreeMap<u16, [char; 3]>,
+    /// Original glyph number to the text it stands for here.
+    by_gid: HashMap<u16, [char; 3]>,
+}
+
+/// Copies of one font, each with its own text map. A glyph drawn for two
+/// different texts (a bracket mirrored in right-to-left text is the other
+/// bracket's glyph) goes into another copy, so copied text stays right.
+const MAX_COPIES: u32 = 4;
+
+/// The font file behind a font key (the low 16 bits; the rest is the copy).
+fn file_of(key: u32) -> usize {
+    (key & 0xFFFF) as usize
 }
 
 pub(super) fn deflate(data: &[u8]) -> Vec<u8> {
@@ -57,17 +69,31 @@ fn tag(n: usize) -> String {
 }
 
 /// Key of a run of glyphs drawn with one font, size and colour.
-type SegKey = (u16, u32, u32);
+type SegKey = (u32, u32, u32);
 
 struct Writer<'a> {
-    used: BTreeMap<u16, Used<'a>>,
+    used: BTreeMap<u32, Used<'a>>,
     set: &'a FontSet,
 }
 
 impl<'a> Writer<'a> {
-    fn font(&mut self, i: u16) -> Option<&mut Used<'a>> {
+    /// The key of the first copy of font `font` that can draw `gid` for
+    /// `chars`.
+    fn copy_for(&self, font: u16, gid: u16, chars: [char; 3]) -> u32 {
+        let mut key = u32::from(font);
+        for copy in 0..MAX_COPIES {
+            key = u32::from(font) | (copy << 16);
+            match self.used.get(&key).and_then(|u| u.by_gid.get(&gid)) {
+                Some(c) if *c != chars => continue,
+                _ => break,
+            }
+        }
+        key
+    }
+
+    fn font(&mut self, i: u32) -> Option<&mut Used<'a>> {
         if !self.used.contains_key(&i) {
-            let f = self.set.files.get(usize::from(i))?;
+            let f = self.set.files.get(file_of(i))?;
             let mut remap = GlyphRemapper::new();
             remap.remap(0);
             self.used.insert(
@@ -76,6 +102,7 @@ impl<'a> Writer<'a> {
                     file: f,
                     remap,
                     unicode: BTreeMap::new(),
+                    by_gid: HashMap::new(),
                 },
             );
         }
@@ -141,7 +168,8 @@ impl<'a> Writer<'a> {
             {
                 lines.push((from, cx, g.size, g.link != NO_LINK));
             }
-            let key = (g.font, g.size.to_bits(), g.link);
+            let font = self.copy_for(g.font, g.gid, g.chars);
+            let key = (font, g.size.to_bits(), g.link);
             let shifted = g.dx != 0.0 || g.dy != 0.0;
             if seg_key != Some(key) || shifted {
                 self.flush(c, ph, &mut seg, seg_key, (seg_x, seg_y));
@@ -149,12 +177,13 @@ impl<'a> Writer<'a> {
                 seg_x = cx + g.dx;
                 seg_y = y - g.dy;
             }
-            let Some(u) = self.font(g.font) else {
+            let Some(u) = self.font(font) else {
                 cx += g.adv;
                 continue;
             };
             let new = u.remap.remap(g.gid);
             u.unicode.entry(new).or_insert(g.chars);
+            u.by_gid.entry(g.gid).or_insert(g.chars);
             let em = f32::from(u.file.info.units_per_em.max(1));
             let nominal = u
                 .file
@@ -250,7 +279,7 @@ pub fn write(
         next += 1;
         Ref::new(next - 1)
     };
-    let mut font_refs: HashMap<u16, Ref> = HashMap::new();
+    let mut font_refs: HashMap<u32, Ref> = HashMap::new();
     for (idx, used) in &w.used {
         let r = embed_font(&mut pdf, &mut alloc, *idx, used, set)?;
         font_refs.insert(*idx, r);
@@ -387,11 +416,11 @@ fn embed_image(pdf: &mut Pdf, alloc: &mut impl FnMut() -> Ref, img: &PdfImage) -
 fn embed_font(
     pdf: &mut Pdf,
     alloc: &mut impl FnMut() -> Ref,
-    idx: u16,
+    idx: u32,
     used: &Used<'_>,
     set: &FontSet,
 ) -> Result<Ref, WorkerError> {
-    let file = set.files.get(usize::from(idx)).ok_or(WorkerError::Failed)?;
+    let file = set.files.get(file_of(idx)).ok_or(WorkerError::Failed)?;
     let subset =
         subsetter::subset(&file.data, file.index, &used.remap).map_err(|_| WorkerError::Failed)?;
     let info = &used.file.info;
@@ -399,7 +428,7 @@ fn embed_font(
     let ps = &info.ps_name;
     let base = format!(
         "{}+{}",
-        tag(usize::from(idx)),
+        tag(idx as usize),
         if ps.is_empty() { "Font" } else { ps }
     );
     let (type0, cid, desc, ff, cmap) = (alloc(), alloc(), alloc(), alloc(), alloc());

@@ -43,3 +43,22 @@ fn right_to_left_text_reads_back_in_order() {
     assert!(text.contains("عربي (RTL)"), "{text}");
     assert!(text.contains("123"), "{text}");
 }
+
+#[test]
+fn mirrored_brackets_keep_their_text() {
+    // In right-to-left text "(" is drawn with the ")" glyph. Both brackets
+    // must still copy as themselves, there and in later English text.
+    let d = Document {
+        title: "brackets".into(),
+        blocks: vec![
+            para("היא חלופה (חינמית) כאן"),
+            para("Plain English line with (parentheses)."),
+        ],
+    };
+    let Ok(pdf) = render(&d) else { return };
+    let pdf = crate::worker::pdf::open(pdf).expect("open");
+    let back = crate::worker::pdf_text::document(&pdf, "b", |_| {}).expect("read");
+    let text = format!("{:?}", back.blocks);
+    assert!(text.contains("with (parentheses)."), "{text}");
+    assert!(text.contains("(חינמית)"), "{text}");
+}
