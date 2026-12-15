@@ -115,3 +115,26 @@ fn text_and_html_targets_keep_words() {
         assert!(recall(&words_in, &html) >= 0.98, "{name} → HTML");
     }
 }
+
+/// Right-to-left lines with numbers, Latin words and punctuation in them
+/// come back from a PDF in reading order, in plain text and in Word.
+#[test]
+fn pdf_text_keeps_mixed_direction_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = convert("markdown", "pdf", &fidelity("rtl.md"), dir.path());
+    let lines = [
+        "هذا نص عربي فيه رقم 2026 وكلمة Linux في الوسط.",
+        "שלום עולם, זה טקסט בעברית עם המספר 42.",
+        "Mixed: the word עברית sits in English.",
+        "日本語の文章です。中文句子在这里。",
+    ];
+    let txt = std::fs::read_to_string(convert("pdf", "txt", &pdf, dir.path())).unwrap();
+    let docx = xml_text(&zip_part(
+        &convert("pdf", "docx", &pdf, dir.path()),
+        "word/document.xml",
+    ));
+    for line in lines {
+        assert!(txt.contains(line), "{line:?} missing from text:\n{txt}");
+        assert!(docx.contains(line), "{line:?} missing from Word:\n{docx}");
+    }
+}

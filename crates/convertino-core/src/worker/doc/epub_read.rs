@@ -92,16 +92,25 @@ fn spine(opf: &str, base: &str) -> Result<Vec<String>, WorkerError> {
             }
         }
     })?;
+    let items: std::collections::HashMap<String, (String, String)> = items
+        .into_iter()
+        .map(|(id, href, mime)| (id, (href, mime)))
+        .collect();
+    // Each chapter is read once, however often the spine lists it: a book
+    // that repeats one large chapter thousands of times is refused work,
+    // not thousands of copies.
+    let mut seen = std::collections::HashSet::new();
     Ok(order
         .iter()
-        .filter_map(|id| items.iter().find(|(i, ..)| i == id))
-        .filter(|(_, _, mime)| {
+        .filter_map(|id| items.get(id))
+        .filter(|(_, mime)| {
             matches!(
                 mime.as_str(),
                 "application/xhtml+xml" | "text/html" | "application/x-dtbook+xml" | ""
             )
         })
-        .filter_map(|(_, href, _)| resolve_path(base, href))
+        .filter_map(|(href, _)| resolve_path(base, href))
+        .filter(|path| seen.insert(path.clone()))
         .collect())
 }
 
@@ -271,5 +280,16 @@ mod tests {
             b[i] ^= 0x5a;
             let _ = read(&b, "t");
         }
+    }
+
+    #[test]
+    fn a_repeated_chapter_is_read_once() {
+        let refs = "<itemref idref=\"c\"/><itemref idref=\"d\"/>".repeat(20_000);
+        let opf = format!(
+            "<package><manifest><item id=\"c\" href=\"big.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"d\" href=\"./big.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine>{refs}</spine></package>"
+        );
+        let t = std::time::Instant::now();
+        assert_eq!(spine(&opf, "").unwrap(), ["big.xhtml"]);
+        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
     }
 }

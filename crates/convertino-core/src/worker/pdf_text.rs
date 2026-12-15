@@ -21,6 +21,7 @@ use hayro::hayro_interpret::{
 use hayro::kurbo::{Affine, BezPath, Rect, Shape};
 
 use super::doc::{Document, Picture};
+use super::pdf_bidi::{logical, rtl};
 use super::pdf_images::Sink;
 use super::pdf_structure::{Builder, Draft, paragraphs};
 use crate::protocol::WorkerError;
@@ -247,51 +248,6 @@ fn spaceless(c: char) -> bool {
         | '\u{20000}'..='\u{2FFFF}')
 }
 
-/// Strong right-to-left letters (Hebrew, Arabic and their forms).
-fn rtl(c: char) -> bool {
-    matches!(c,
-        '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
-}
-
-/// PDFs place right-to-left text in visual order, so read left to right it
-/// comes out backwards. Each run of right-to-left glyphs (with the spaces
-/// between them) is turned around, glyph by glyph: a glyph that stands for
-/// several letters (a ligature) already holds them in reading order.
-fn fix_rtl(units: &[String]) -> String {
-    let is_rtl = |u: &String| u.chars().any(rtl);
-    let is_gap = |u: &String| u.chars().all(|c| c == ' ' || is_mark(c));
-    let mut out = String::new();
-    let mut i = 0;
-    while let Some(u) = units.get(i) {
-        if !is_rtl(u) {
-            out.push_str(u);
-            i += 1;
-            continue;
-        }
-        // The run ends at the last RTL glyph before a non-RTL, non-space one.
-        let mut end = i;
-        let mut j = i;
-        while let Some(v) = units.get(j) {
-            if is_rtl(v) {
-                end = j;
-            } else if !is_gap(v) {
-                break;
-            }
-            j += 1;
-        }
-        for v in units.get(i..=end).into_iter().flatten().rev() {
-            out.push_str(v);
-        }
-        i = end + 1;
-    }
-    out
-}
-
-/// Combining marks (Arabic vowel signs and the like).
-fn is_mark(c: char) -> bool {
-    matches!(c, '\u{0300}'..='\u{036F}' | '\u{064B}'..='\u{065F}' | '\u{0670}')
-}
-
 fn line(mut c: Vec<Piece>) -> Option<Line> {
     c.sort_by(|p, q| p.x.total_cmp(&q.x));
     let size = c.iter().map(|p| p.size).fold(0.0, f32::max);
@@ -367,7 +323,7 @@ fn line(mut c: Vec<Piece>) -> Option<Line> {
         .into_iter()
         .zip(units)
         .map(|(mut k, u)| {
-            k.text = fix_rtl(&u).split_whitespace().collect::<Vec<_>>().join(" ");
+            k.text = logical(&u).split_whitespace().collect::<Vec<_>>().join(" ");
             k
         })
         .filter(|k| !k.text.is_empty())

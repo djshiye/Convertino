@@ -95,14 +95,6 @@ fn spacing_by_script() {
         .map(|(i, c)| piece(&c.to_string(), 72.0 + i as f32 * 13.0, 100.0, 10.0))
         .collect();
     assert_eq!(lines(ja)[0].text, "日本語");
-    // Arabic placed in visual order reads back in logical order.
-    let units = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
-    assert_eq!(fix_rtl(&units("يبرع (RTL)")), "عربي (RTL)");
-    assert_eq!(fix_rtl(&units("abc مالس ملاع def")), "abc عالم سلام def");
-    assert_eq!(fix_rtl(&units("plain")), "plain");
-    // A ligature glyph keeps its letters in reading order.
-    let lig = vec!["عربي".to_owned(), " ".to_owned(), "(RTL)".to_owned()];
-    assert_eq!(fix_rtl(&lig), "عربي (RTL)");
     let pieces: Vec<Piece> = ["ي", "رب", "ع"]
         .iter()
         .enumerate()
