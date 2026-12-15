@@ -406,12 +406,16 @@ fn write_csv_result(job: &Job, sheets: &[Sheet]) -> WResult {
             let dir = job.result_dir();
             std::fs::create_dir(&dir).map_err(|_| WorkerError::Failed)?;
             let mut seen = std::collections::HashSet::new();
-            let title = safe_name(&job.title);
-            for s in many {
-                // Room for " – ", " 99" and ".csv" within the 255 bytes a
-                // name may hold, the sheet name kept whole where it can be.
-                let sheet = crate::naming::shorten(&safe_name(&s.name), 120);
-                let title = crate::naming::shorten(&title, 240 - sheet.len());
+            // Room for " – ", " 99" and ".csv" within the 255 bytes a name
+            // may hold: sheet names kept whole where they can be, and the
+            // title cut once, so every file starts the same way.
+            let sheets: Vec<String> = many
+                .iter()
+                .map(|s| crate::naming::shorten(&safe_name(&s.name), 120))
+                .collect();
+            let longest = sheets.iter().map(String::len).max().unwrap_or(0);
+            let title = crate::naming::shorten(&safe_name(&job.title), 240 - longest);
+            for (s, sheet) in many.iter().zip(&sheets) {
                 let base = format!("{title} – {sheet}");
                 let mut name = base.clone();
                 let mut n = 1;

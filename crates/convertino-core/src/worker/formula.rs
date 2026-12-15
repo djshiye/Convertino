@@ -7,16 +7,18 @@
 //! PRODUCT, ROUND, ABS. Anything else is shown as the formula itself
 //! (`=VLOOKUP(…)`), so nothing silently disappears.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Most formula cells evaluated per sheet, and deepest chain of references.
 const MAX_FORMULAS: usize = 200_000;
 const MAX_DEPTH: usize = 64;
 /// Most cells one range may cover.
 const MAX_RANGE: usize = 1_000_000;
-/// Most filled cells all ranges of a sheet may read together, so a sheet
-/// of running totals can't take minutes. Past it, formulas show as text.
-const MAX_VISITS: u64 = 200_000_000;
+/// A last-resort guard: most column reads and cell look-ups all ranges of
+/// a sheet may make together. Each costs microseconds and real sheets need
+/// a few per formula, so this is never reached by them; past it, formulas
+/// show as text.
+const MAX_VISITS: u64 = 50_000_000;
 
 /// A cell position: zero-based row and column.
 pub type Pos = (u32, u32);
@@ -32,20 +34,13 @@ pub struct Sheet<'a> {
 /// Evaluates every formula; returns the value of each cell it could work
 /// out. Cells left out should show their formula.
 pub fn evaluate_all(sheet: &Sheet<'_>) -> HashMap<Pos, f64> {
-    let filled = sheet
-        .numbers
-        .keys()
-        .chain(sheet.formulas.keys())
-        .map(|&(r, c)| (c, r))
-        .collect();
     let mut ev = Eval {
         sheet,
-        filled,
+        cols: columns(sheet),
         done: HashMap::new(),
         busy: Vec::new(),
         cut: false,
         visits: 0,
-        ranges: HashMap::new(),
     };
     // Top to bottom, so a chain that refers upwards (a running balance)
     // resolves one link at a time; then bottom to top for chains that
@@ -73,9 +68,9 @@ pub fn general(v: f64) -> f64 {
 
 struct Eval<'s, 'a> {
     sheet: &'s Sheet<'a>,
-    /// Every cell with a number or a formula, as (column, row), so a range
-    /// reads only the cells it holds rather than every place in it.
-    filled: BTreeSet<(u32, u32)>,
+    /// The filled cells of each column, so a range reads only the cells it
+    /// holds, and each once.
+    cols: BTreeMap<u32, Column>,
     /// Results so far; `None` for formulas that could not be worked out.
     done: HashMap<Pos, Option<f64>>,
     /// Cells being worked out, to stop on cycles.
@@ -83,11 +78,162 @@ struct Eval<'s, 'a> {
     /// Set when the chain being worked out grew past [`MAX_DEPTH`]: its
     /// failures are not final, as the cells may resolve from another start.
     cut: bool,
-    /// Filled cells read by ranges so far (see [`MAX_VISITS`]).
+    /// Column reads and cell look-ups by ranges so far (see [`MAX_VISITS`]).
     visits: u64,
-    /// Ranges read so far, by (first row, first column, last column): the
-    /// last row read and what was found.
-    ranges: HashMap<(u32, u32, u32), (u32, Agg)>,
+}
+
+/// What one function argument needs from a run of cells.
+#[derive(Debug, Clone, Copy)]
+struct Node {
+    sum: f64,
+    count: usize,
+    min: f64,
+    max: f64,
+    product: f64,
+}
+
+const EMPTY: Node = Node {
+    sum: 0.0,
+    count: 0,
+    min: f64::INFINITY,
+    max: f64::NEG_INFINITY,
+    product: 1.0,
+};
+
+impl Node {
+    fn of(v: f64) -> Node {
+        Node {
+            sum: v,
+            count: 1,
+            min: v,
+            max: v,
+            product: v,
+        }
+    }
+
+    fn join(a: Node, b: Node) -> Node {
+        Node {
+            sum: a.sum + b.sum,
+            count: a.count + b.count,
+            min: a.min.min(b.min),
+            max: a.max.max(b.max),
+            product: a.product * b.product,
+        }
+    }
+}
+
+/// The filled cells of one column, top to bottom, with a segment tree over
+/// their values, so any run of rows is summed (or its minimum found) in
+/// logarithmic time, whichever way the ranges of a sheet grow. Formula
+/// cells join the tree once worked out.
+struct Column {
+    rows: Vec<u32>,
+    /// Places in `rows` of formula cells not worked out yet.
+    unknown: BTreeSet<usize>,
+    size: usize,
+    tree: Vec<Node>,
+}
+
+impl Column {
+    fn new(cells: Vec<(u32, Option<f64>)>) -> Column {
+        let size = cells.len().next_power_of_two();
+        let mut tree = vec![EMPTY; 2 * size];
+        let mut unknown = BTreeSet::new();
+        let mut rows = Vec::with_capacity(cells.len());
+        for (i, (r, v)) in cells.into_iter().enumerate() {
+            rows.push(r);
+            match (v, tree.get_mut(size + i)) {
+                (Some(v), Some(leaf)) => *leaf = Node::of(v),
+                _ => {
+                    unknown.insert(i);
+                }
+            }
+        }
+        for i in (1..size).rev() {
+            let n = Node::join(
+                tree.get(2 * i).copied().unwrap_or(EMPTY),
+                tree.get(2 * i + 1).copied().unwrap_or(EMPTY),
+            );
+            if let Some(t) = tree.get_mut(i) {
+                *t = n;
+            }
+        }
+        Column {
+            rows,
+            unknown,
+            size,
+            tree,
+        }
+    }
+
+    /// Places in `rows` of rows `r0..=r1`, as a half-open range.
+    fn span(&self, r0: u32, r1: u32) -> (usize, usize) {
+        (
+            self.rows.partition_point(|&r| r < r0),
+            self.rows.partition_point(|&r| r <= r1),
+        )
+    }
+
+    fn set(&mut self, i: usize, v: f64) {
+        self.unknown.remove(&i);
+        let mut at = self.size + i;
+        if let Some(leaf) = self.tree.get_mut(at) {
+            *leaf = Node::of(v);
+        }
+        while at > 1 {
+            at /= 2;
+            let n = Node::join(
+                self.tree.get(2 * at).copied().unwrap_or(EMPTY),
+                self.tree.get(2 * at + 1).copied().unwrap_or(EMPTY),
+            );
+            if let Some(t) = self.tree.get_mut(at) {
+                *t = n;
+            }
+        }
+    }
+
+    /// The values at places `lo..hi`, all known.
+    fn query(&self, lo: usize, hi: usize) -> Node {
+        let (mut l, mut r) = (lo + self.size, hi + self.size);
+        let mut acc = EMPTY;
+        while l < r {
+            if l % 2 == 1 {
+                acc = Node::join(acc, self.tree.get(l).copied().unwrap_or(EMPTY));
+                l += 1;
+            }
+            if r % 2 == 1 {
+                r -= 1;
+                acc = Node::join(acc, self.tree.get(r).copied().unwrap_or(EMPTY));
+            }
+            l /= 2;
+            r /= 2;
+        }
+        acc
+    }
+
+    fn value(&self, i: usize) -> Option<f64> {
+        self.tree.get(self.size + i).map(|n| n.sum)
+    }
+}
+
+/// Every filled cell of the sheet, by column.
+fn columns(sheet: &Sheet<'_>) -> BTreeMap<u32, Column> {
+    let mut by_col: BTreeMap<u32, Vec<(u32, Option<f64>)>> = BTreeMap::new();
+    for (&(r, c), &v) in sheet.numbers {
+        by_col.entry(c).or_default().push((r, Some(v)));
+    }
+    for &(r, c) in sheet.formulas.keys() {
+        if !sheet.numbers.contains_key(&(r, c)) {
+            by_col.entry(c).or_default().push((r, None));
+        }
+    }
+    by_col
+        .into_iter()
+        .map(|(c, mut cells)| {
+            cells.sort_unstable_by_key(|x| x.0);
+            (c, Column::new(cells))
+        })
+        .collect()
 }
 
 impl Eval<'_, '_> {
@@ -133,9 +279,10 @@ impl Eval<'_, '_> {
 
     /// The numbers in a range; empty and text cells are skipped.
     ///
-    /// A range that only grows downwards from one a formula above already
-    /// read (`SUM($A$1:A9)` after `SUM($A$1:A8)`) reads just the new rows,
-    /// so a column of running totals takes linear, not quadratic, time.
+    /// Each formula cell in it is worked out once for the whole sheet, and
+    /// each column is then read from its tree, so columns of running totals
+    /// take near-linear time whether they grow down (`SUM($A$1:An)`) or up
+    /// (`SUM(An:A$9999)`).
     fn range(&mut self, a: Pos, b: Pos) -> Option<Agg> {
         let (r0, r1) = (a.0.min(b.0), a.0.max(b.0));
         let (c0, c1) = (a.1.min(b.1), a.1.max(b.1));
@@ -143,28 +290,45 @@ impl Eval<'_, '_> {
         if n > MAX_RANGE {
             return None;
         }
-        let key = (r0, c0, c1);
-        let (from, mut agg) = match self.ranges.get(&key) {
-            Some((end, agg)) if *end <= r1 => (end.saturating_add(1), agg.clone()),
-            _ => (r0, Agg::default()),
-        };
-        let mut cells = Vec::new();
-        if from <= r1 {
-            for c in c0..=c1 {
-                cells.extend(self.filled.range((c, from)..=(c, r1)).map(|&(c, r)| (r, c)));
+        let keys: Vec<u32> = self.cols.range(c0..=c1).map(|(c, _)| *c).collect();
+        let mut agg = Agg::default();
+        let mut spans = Vec::with_capacity(keys.len());
+        for c in keys {
+            let (lo, hi) = self.cols.get(&c)?.span(r0, r1);
+            // Work out the formula cells in it not yet known. Working one
+            // out may read other ranges, so the column is looked up afresh.
+            loop {
+                let col = self.cols.get(&c)?;
+                let Some(&i) = col.unknown.range(lo..hi).next() else {
+                    break;
+                };
+                let row = col.rows.get(i).copied()?;
+                self.visit()?;
+                let v = self.cell((row, c))?;
+                self.cols.get_mut(&c)?.set(i, v);
             }
+            self.visit()?;
+            agg.join(self.cols.get(&c)?.query(lo, hi));
+            spans.push((c, lo, hi));
         }
-        self.visits = self.visits.saturating_add(cells.len() as u64 + 1);
-        if self.visits > MAX_VISITS {
-            return None;
+        if agg.count <= 2 {
+            // ABS and ROUND take single values, in reading order.
+            let mut few: Vec<(u32, u32, f64)> = Vec::new();
+            for (c, lo, hi) in spans {
+                let col = self.cols.get(&c)?;
+                for i in lo..hi {
+                    few.push((col.rows.get(i).copied()?, c, col.value(i)?));
+                }
+            }
+            few.sort_by_key(|x| (x.0, x.1));
+            agg.first = few.into_iter().map(|x| x.2).collect();
         }
-        // Row by row, as a spreadsheet reads a range.
-        cells.sort_unstable();
-        for p in cells {
-            agg.push(self.cell(p)?);
-        }
-        self.ranges.insert(key, (r1, agg.clone()));
         Some(agg)
+    }
+
+    fn visit(&mut self) -> Option<()> {
+        self.visits += 1;
+        (self.visits <= MAX_VISITS).then_some(())
     }
 }
 
@@ -203,6 +367,14 @@ impl Agg {
         if self.first.len() < 3 {
             self.first.push(v);
         }
+    }
+
+    fn join(&mut self, n: Node) {
+        self.sum += n.sum;
+        self.count += n.count;
+        self.min = self.min.min(n.min);
+        self.max = self.max.max(n.max);
+        self.product *= n.product;
     }
 
     fn merge(&mut self, o: &Agg) {
@@ -564,6 +736,52 @@ mod tests {
         assert_eq!(m.len(), 30_000);
         assert_eq!(at(&m, "B30000"), Some(30_000.0));
         assert_eq!(at(&m, "B12345"), Some(12_345.0));
+    }
+
+    #[test]
+    fn totals_that_run_upwards_are_quick_too() {
+        // A remaining balance: Bn = SUM(An:A$30000). Each range starts on a
+        // new row, so only reading columns from a tree keeps this fast.
+        let started = std::time::Instant::now();
+        let m = column(30_000, |r| format!("SUM(A{r}:A$30000)"));
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(m.len(), 30_000);
+        assert_eq!(at(&m, "B1"), Some(30_000.0));
+        assert_eq!(at(&m, "B29001"), Some(1_000.0));
+    }
+
+    #[test]
+    fn ranges_over_formula_cells_in_either_direction() {
+        // A column that reads its own cells above, and one that reads its
+        // own cells below: every cell is worked out, at any length.
+        let n = 5_000u32;
+        let numbers = HashMap::new();
+        let mut formulas = HashMap::new();
+        formulas.insert((0, 0), "1".to_owned());
+        formulas.insert((n - 1, 1), "1".to_owned());
+        for r in 1..n {
+            formulas.insert((r, 0), format!("MAX(A$1:A{r})+1"));
+            formulas.insert((r - 1, 1), format!("MAX(B{}:B${n})+1", r + 1));
+        }
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+        });
+        assert_eq!(m.len(), 2 * n as usize);
+        assert_eq!(m.get(&(n - 1, 0)).copied(), Some(f64::from(n)));
+        assert_eq!(m.get(&(0, 1)).copied(), Some(f64::from(n)));
+        // Two-column ranges add both columns.
+        let m = run(
+            &[("A1", 1.0), ("B1", 2.0), ("A2", 3.0), ("B2", 4.0)],
+            &[
+                ("C1", "SUM(A1:B2)"),
+                ("C2", "COUNT(A2:B9)"),
+                ("C3", "AVERAGE(A1:B1)"),
+            ],
+        );
+        assert_eq!(at(&m, "C1"), Some(10.0));
+        assert_eq!(at(&m, "C2"), Some(2.0));
+        assert_eq!(at(&m, "C3"), Some(1.5));
     }
 
     #[test]

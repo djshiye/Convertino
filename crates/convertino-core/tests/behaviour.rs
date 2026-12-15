@@ -315,8 +315,8 @@ fn long_names_in_other_scripts_still_convert() {
     let book = dir.path().join(format!("{stem}.xlsx"));
     let mut wb = rust_xlsxwriter::Workbook::new();
     for name in [
-        "第一季度销售数据汇总表格明细",
-        "第二季度销售数据汇总表格明细",
+        "第一季度销售数据汇总表格明细和地区分布统计以及年度对比结果",
+        "第二季度",
     ] {
         wb.add_worksheet()
             .set_name(name)
@@ -344,11 +344,17 @@ fn long_names_in_other_scripts_still_convert() {
         .collect();
     names.sort();
     assert_eq!(names.len(), 2);
-    for (n, sheet) in names.iter().zip(["第一季度", "第二季度"]) {
+    for (n, sheet) in names.iter().zip([
+        "第一季度销售数据汇总表格明细和地区分布统计以及年度对比结果",
+        "第二季度",
+    ]) {
         assert!(n.len() <= 255, "{n}");
-        assert!(n.starts_with("季度销售报告") && n.contains(sheet), "{n}");
-        assert!(n.ends_with("明细.csv"), "{n}");
+        assert!(n.starts_with("季度销售报告"), "{n}");
+        assert!(n.ends_with(&format!(" – {sheet}.csv")), "{n}");
     }
+    // The title is cut once, so both files start the same way.
+    let title = |n: &str| n.split(" – ").next().unwrap().to_owned();
+    assert_eq!(title(&names[0]), title(&names[1]));
 }
 
 #[test]
