@@ -218,11 +218,11 @@ impl<'a> Shaper<'a> {
         let mut prev_cluster = u32::MAX;
         for (info, pos) in infos.iter().zip(out_pos) {
             let c0 = info.cluster as usize;
+            // `clusters` is sorted: a binary search keeps long runs linear
+            // (a linear scan here made one long unbroken line quadratic).
             let next = clusters
-                .iter()
-                .copied()
-                .find(|&c| c > info.cluster)
-                .map_or(b - a, |c| c as usize);
+                .get(clusters.partition_point(|&c| c <= info.cluster))
+                .map_or(b - a, |&c| c as usize);
             let start = a + c0;
             let ch = para.text.get(start..).and_then(|t| t.chars().next());
             let new_cluster = info.cluster != prev_cluster;

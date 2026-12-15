@@ -310,7 +310,14 @@ impl OutputDir {
         strategy: Strategy,
     ) -> io::Result<String> {
         let dir = self.fd.as_fd();
-        let partial = OsString::from(format!(".{}{PARTIAL_MARK}{}", names(0), random_suffix()));
+        // A file name holds at most 255 bytes: the partial name keeps as
+        // much of the final name as fits beside the marker.
+        let room = 255 - 1 - PARTIAL_MARK.len() - 8;
+        let partial = OsString::from(format!(
+            ".{}{PARTIAL_MARK}{}",
+            crate::naming::shorten(&names(0), room),
+            random_suffix()
+        ));
         let fd = rustix::fs::openat(
             dir,
             &partial,

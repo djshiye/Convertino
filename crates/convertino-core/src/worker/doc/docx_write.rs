@@ -179,7 +179,7 @@ impl W {
                 }
                 Inline::Link { text, url } => match safe_url(url) {
                     Some(u) if !self.in_note => {
-                        self.links.push(u.to_owned());
+                        self.links.push(u.into_owned());
                         let id = self.links.len() + 2;
                         self.out
                             .push_str(&format!("<w:hyperlink r:id=\"rId{id}\" w:history=\"1\">"));
