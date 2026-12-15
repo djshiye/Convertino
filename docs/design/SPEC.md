@@ -1,6 +1,6 @@
 # Convertino design spec
 
-Status: revision 3, passed assessment round 3 (4.82) · Owner: Dino · Applies to: v1.0
+Status: revision 4 (QoL and UI pass; revision 3 passed assessment round 3 at 4.82) · Owner: Dino · Applies to: v1.0
 
 Convertino is a GNOME tool for converting files. Hold a file and press a
 shortcut: a ring opens under the pointer. Drop the file on it and pick a
@@ -146,9 +146,9 @@ pointer is on, and the ring is drawn at the pointer inside it.
 | 02 | Drag over | Accent tint and border, "Release on a format" above centre, pointer and drag icon below it. Unsupported file: error tint, "Can't convert this file", and no wedges. | The file's target wedges, exactly as in Menu. The wedge under the pointer fills with the accent and shows its second line. If the type can't be read during hover (spike S1), the hub says "Release to choose" and no wedges show until the drop. | 06 via 05 (release on a wedge), 03 (release on the hub), 07, 01 |
 | 03 | Menu | Thumbnail (or file-type icon), file name (middle-ellipsised to fit, section 7.2), "HEIC · 4.2 MB". The family's fixed slots (9.8): a wedge, showing just the format name, for each target offered, and an empty notch for the rest, including the file's own format (mockup 12). The hovered or selected wedge fills with the active accent and adds a plain second line ("Photos, small"). Touch has no hover, so when the last input was a touchscreen every wedge shows its second line. | 05, closed |
 | 04 | Menu, keyboard | Same as 03. | Selected wedge filled, plus the focus ring: a 2 px `--window-fg-color` line with a 2 px surface-coloured halo on each side. Key numbers 1–8 fade in on the rim from the first key press, and stay hidden for pointer-only use (mockup 04). | 05, closed |
-| 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. **Cancel** button in the lower ring. | 06, 07, 03 (cancel) |
-| 06 | Success | Check icon on a success tint, "Converted". | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested), in the lower ring where the pointer rests after a choice. Nothing in the ring moves when this state appears. | closed, 03 (new drop or paste) |
-| 07 | Error | Error icon on an error tint, "Couldn't convert". | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | 03, closed |
+| 05 | Converting | Progress ring (accent on a muted track), "62%", "About 6 s left". Indeterminate spinner if the backend can't report progress. | Chosen wedge lit, others at 38%. Only the chosen wedge looks chosen: a faded wedge shows no hover or focus fill and no focus ring, even if it still holds focus from before a number key picked another slot. Rim key numbers hide, because number keys do nothing here (6.1). **Cancel** button in the lower ring. | 06, 07, 03 (cancel) |
+| 06 | Success | Plain hub. A check on a small success-tinted disc (radius 20, above the title), "Converted" in the primary text colour (mockup 06). The check draws in (5.7). | New file name, "Saved in Downloads · 1.1 MB". **Show in Files**, **Open** (suggested), in the lower ring where the pointer rests after a choice. Nothing in the ring moves when this state appears. | closed, 03 (new drop or paste) |
+| 07 | Error | Plain hub. The error icon (20 px) on a small error-tinted disc (radius 20), "Couldn't convert" in the primary text colour (mockup 07). | A short title, then the cause and fix in plain words (section 8). **Details**, **Choose File…** (suggested). | 03, closed |
 
 Extra mockups: 09 shows E1 over a Files window, 10 shows a 60-character file
 name, 11 shows an error with a 4-line body at Large Text, 12 shows a PNG
@@ -197,8 +197,8 @@ scale. Icons are symbolic SVG, never bitmaps.
 | Drop ring, progress | `--accent-bg-color` | graphics, ≥ 3:1 |
 | Accent text (icons in hub) | `--accent-color` | |
 | Focus ring | 2 px `--window-fg-color` line, with a 2 px halo in the surface colour (`--popover-bg-color`) on both sides | Readable on a filled accent wedge and on a plain one (5.3). Replaces the default 50% accent ring, which vanishes on an accent fill. |
-| Success | `--success-color` on `--success-bg-color` at 14% | |
-| Error | `--error-color` on `--error-bg-color` at 10% | |
+| Success | `--success-color` check on a disc of `--success-bg-color` at 14% | The disc, not the hub, carries the tint; the title stays `--window-fg-color` |
+| Error | `--error-color` icon on a disc of `--error-bg-color` at 10% | Same. A refused drag (state 02) keeps its red title, since nothing else says why |
 
 No hex colours in Rust or CSS. The mockups use the default blue accent and
 libadwaita 1.8 values for illustration.
@@ -248,8 +248,8 @@ order.
 
 ### 5.4 High contrast and large text
 
-- With `AdwStyleManager:high-contrast`, wedges get a 1 px `--border-color`
-  outline, gaps become 2 px `--window-fg-color` lines, and faded wedges use
+- With `AdwStyleManager:high-contrast`, wedges and the hub get a 1 px
+  `--border-color` outline (the hub's keeps a plain result hub readable), gaps become 2 px `--window-fg-color` lines, and faded wedges use
   60% instead of 38%.
 - Large Text scales the ring 1.25× and the labels with it. If a label still
   does not fit its wedge, the selected wedge's second line ("Photos, small")
@@ -298,7 +298,11 @@ and the main process **never decodes** an untrusted file:
    sandbox, so a compromised worker can't attack the UI through a crafted
    PNG.
 4. The hub cross-fades from icon to preview in 120 ms (instant under Reduce
-   Animation). If the job fails, times out or is killed, the icon simply
+   Animation). The preview keeps its aspect ratio inside 56 px, with 6 px
+   rounded corners (never more than a quarter of its shorter side) and a
+   1 px hairline edge in `--window-fg-color` at 14%, so a white page or
+   photo still reads on the light hub. The pixels themselves are never
+   altered. If the job fails, times out or is killed, the icon simply
    stays. There's no error, because a preview is optional.
 5. Previews are kept in memory for the session only, keyed by the
    document-portal ID. Nothing is written to disk.
@@ -321,11 +325,18 @@ overshoot.
 | Wedges fan out (Idle → Menu, or on open in Drag over) | Each wedge fades and grows from the hub, 120 ms, 4 ms stagger clockwise, so the last of 8 lands by 148 ms. **Wedges take hover, clicks and releases from their first frame**, whatever the animation state, so practised users never wait for it. |
 | Hover | Fill change 80 ms |
 | Progress | Ring sweeps continuously, no jumps |
-| Success | Check draws in 200 ms |
+| Success | Check draws in 200 ms: its stroke grows along its length, ease-out-cubic |
 | Close | Opacity 1 → 0, 100 ms |
 
 When `gtk-enable-animations` is off (Settings › Accessibility › Reduce
 Animation), every animation is instant. No exceptions.
+
+A wedge eases its own fill: when its CSS colour changes (hover, focus,
+chosen, faded), it fades from the colour on screen to the new one over
+80 ms and repaints only itself. There is no CSS colour transition, because
+GTK does not repaint custom-drawn content as a transition steps, which left
+fills stuck on the first frame. A hidden wedge forgets its colour, so the
+ring never opens with a fade from a stale one.
 
 ## 6. Keyboard and screen reader
 
@@ -364,6 +375,10 @@ pointer input in between.
 4. Orca reads each move the same way: name, position among the wedges
    shown, then the slot's key ("PDF, 2 of 3, key 4"). The position and the
    key differ whenever there is a notch, so both are spoken.
+
+Rim key numbers show only where number keys act: Idle and Menu. In Drag
+over, Converting, Success and Error they are hidden, even once the keyboard
+is in use.
 
 Number keys convert straight away, so keyboard users also get one choice.
 When opened by the shortcut, focus starts on the hub (Idle). In Menu it
@@ -487,8 +502,10 @@ Downloads", "Saved next to the original", "Saved in Projects".
   notifications), it is middle-ellipsised and the last 12 characters, which
   include the extension, are always kept: `2026 Annual Bu…Draft v3.jpg`
   (mockup 10). The fit is measured in Pango against the chord width of the
-  ring at that line, minus 16 px padding each side. The full name is in the
-  tooltip and in the accessible name.
+  ring at that line, minus 16 px padding each side. The full name is always
+  in the accessible name, and in the tooltip when the name was cut. A name
+  shown whole has no tooltip, because a tooltip repeating it would only
+  cover the hub's own text.
 - Error bodies wrap and are never ellipsised. At most 4 lines fit above the
   hub at 1.25× Large Text (mockup 11). A longer body is cut to its first
   sentence, and the rest moves into **Details**. Section 8 bodies are all
@@ -945,6 +962,11 @@ Each line is a pass/fail check.
     clicking selects that wedge; 10° in, the click does nothing.
 27. `flatpak-builder-lint`, `appstreamcli validate` and `cargo deny check`
     pass.
+28. Converting after a number key picked a slot other than the focused
+    one, 10 runs on real GNOME: the chosen wedge is filled with the active
+    accent every time, no other wedge is, and no rim numbers show.
+29. Success and error match mockups 06 and 07: plain hub, tinted disc
+    behind the mark, title in the primary text colour.
 
 ## 15. Open items for the Build spike
 

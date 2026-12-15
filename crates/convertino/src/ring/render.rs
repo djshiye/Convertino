@@ -16,7 +16,14 @@ impl Ring {
             hub.remove_css_class("note")
         }
         st.set_family_mode(phase == Phase::Idle);
-        hub.set_tooltip_text(model::hub_tooltip(&phase, &state.files).as_deref());
+        // Rim key numbers only where a number key does something (6.1).
+        if model::number_keys_work(&phase) {
+            st.remove_css_class("no-keys");
+        } else {
+            st.add_css_class("no-keys");
+        }
+        // Only a cut-short file name gets a tooltip; Menu sets it below.
+        hub.set_tooltip_text(None);
         let wedges = st.wedges();
         clear(&st.top());
         clear(&st.bottom());
@@ -222,7 +229,8 @@ impl Ring {
                 model::human_size(first.size)
             );
             hub.set_text(Some(icon), "", &sub);
-            hub.set_file_title(&name);
+            let shown = hub.set_file_title(&name);
+            hub.set_tooltip_text(model::hub_tooltip(&Phase::Menu, files, &shown).as_deref());
             if let Some(t) = &self.0.state.borrow().preview {
                 hub.set_preview(Some(t));
             }

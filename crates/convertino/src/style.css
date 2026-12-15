@@ -18,7 +18,7 @@ stage {
 
 wedge {
   color: mix(@popover_bg_color, @window_fg_color, 0.06);
-  transition: color 80ms ease-out;
+  /* No colour transition here: the wedge eases its own fill (fill.rs). */
 }
 wedge.family { color: mix(@popover_bg_color, @window_fg_color, 0.04); }
 wedge.family.hover { color: mix(@popover_bg_color, @window_fg_color, 0.10); }
@@ -26,6 +26,9 @@ wedge.hover:not(.family),
 wedge:focus-visible:not(.family),
 wedge.active { color: shade(@accent_bg_color, 0.78); }
 wedge.faded { opacity: 0.38; }
+/* A faded wedge never looks chosen, even while it still holds the keyboard
+   focus it had before a number key started another wedge's conversion. */
+wedge.faded:not(.active):not(.family) { color: mix(@popover_bg_color, @window_fg_color, 0.06); }
 wedge.quiet .wedge-name,
 wedge.quiet .wedge-hint,
 wedge.quiet image { opacity: 0; }
@@ -43,6 +46,8 @@ wedge:focus-visible:not(.family) .wedge-name,
 wedge:focus-visible:not(.family) .wedge-hint,
 wedge.active .wedge-name,
 wedge.active .wedge-hint { color: @accent_fg_color; }
+wedge.faded:not(.active) .wedge-name { color: @window_fg_color; }
+wedge.faded:not(.active) .wedge-hint { color: mix(@window_fg_color, @popover_bg_color, 0.30); }
 wedge .rim-number {
   font-size: 0.85em;
   font-weight: 700;
@@ -53,6 +58,8 @@ wedge .rim-number {
 }
 /* Key numbers appear once the keyboard is in use (design spec 4, state 04). */
 window.keys wedge .rim-number { opacity: 1; }
+/* ...but not while number keys do nothing, as when converting (spec 6.1). */
+window.keys stage.no-keys wedge .rim-number { opacity: 0; }
 wedge.hover .rim-number,
 wedge.active .rim-number,
 wedge:focus-visible .rim-number { color: @accent_color; }
@@ -66,8 +73,10 @@ hub .hub-subtitle {
   font-feature-settings: "tnum";
 }
 hub.accent .hub-icon { color: @accent_color; }
-hub.success .hub-icon, hub.success .hub-title { color: @success_color; }
-hub.error .hub-icon, hub.error .hub-title { color: @error_color; }
+hub.success .hub-icon { color: @success_color; }
+hub.error .hub-icon { color: @error_color; }
+/* A refused drag still says so in red; results keep a plain title. */
+hub.error.refused .hub-title { color: @error_color; }
 hub.note .hub-subtitle { color: @window_fg_color; font-weight: 700; }
 
 .ring-top label.secondary,

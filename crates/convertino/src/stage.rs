@@ -471,6 +471,7 @@ impl Stage {
                 success,
                 error,
                 fg,
+                outline: high_contrast.then_some(border),
             });
         }
         self.queue_draw();
