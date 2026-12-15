@@ -407,7 +407,11 @@ fn write_csv_result(job: &Job, sheets: &[Sheet]) -> WResult {
             let mut seen = std::collections::HashSet::new();
             let title = safe_name(&job.title);
             for s in many {
-                let base = format!("{title} – {}", safe_name(&s.name));
+                // Room for " – ", " 99" and ".csv" within the 255 bytes a
+                // name may hold, the sheet name kept whole where it can be.
+                let sheet = crate::naming::shorten(&safe_name(&s.name), 120);
+                let title = crate::naming::shorten(&title, 240 - sheet.len());
+                let base = format!("{title} – {sheet}");
                 let mut name = base.clone();
                 let mut n = 1;
                 while !seen.insert(name.to_lowercase()) {
