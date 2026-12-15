@@ -7,13 +7,16 @@
 //! PRODUCT, ROUND, ABS. Anything else is shown as the formula itself
 //! (`=VLOOKUP(…)`), so nothing silently disappears.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Most formula cells evaluated per sheet, and deepest chain of references.
 const MAX_FORMULAS: usize = 200_000;
 const MAX_DEPTH: usize = 64;
 /// Most cells one range may cover.
 const MAX_RANGE: usize = 1_000_000;
+/// Most filled cells all ranges of a sheet may read together, so a sheet
+/// of running totals can't take minutes. Past it, formulas show as text.
+const MAX_VISITS: u64 = 200_000_000;
 
 /// A cell position: zero-based row and column.
 pub type Pos = (u32, u32);
@@ -29,15 +32,28 @@ pub struct Sheet<'a> {
 /// Evaluates every formula; returns the value of each cell it could work
 /// out. Cells left out should show their formula.
 pub fn evaluate_all(sheet: &Sheet<'_>) -> HashMap<Pos, f64> {
+    let filled = sheet
+        .numbers
+        .keys()
+        .chain(sheet.formulas.keys())
+        .map(|&(r, c)| (c, r))
+        .collect();
     let mut ev = Eval {
         sheet,
+        filled,
         done: HashMap::new(),
         busy: Vec::new(),
+        cut: false,
+        visits: 0,
+        ranges: HashMap::new(),
     };
-    for (n, pos) in sheet.formulas.keys().enumerate() {
-        if n >= MAX_FORMULAS {
-            break;
-        }
+    // Top to bottom, so a chain that refers upwards (a running balance)
+    // resolves one link at a time; then bottom to top for chains that
+    // refer downwards. A fixed order also makes the output repeatable.
+    let mut order: Vec<Pos> = sheet.formulas.keys().copied().collect();
+    order.sort_unstable();
+    order.truncate(MAX_FORMULAS);
+    for pos in order.iter().chain(order.iter().rev()) {
         let _ = ev.cell(*pos);
     }
     ev.done
@@ -57,10 +73,21 @@ pub fn general(v: f64) -> f64 {
 
 struct Eval<'s, 'a> {
     sheet: &'s Sheet<'a>,
+    /// Every cell with a number or a formula, as (column, row), so a range
+    /// reads only the cells it holds rather than every place in it.
+    filled: BTreeSet<(u32, u32)>,
     /// Results so far; `None` for formulas that could not be worked out.
     done: HashMap<Pos, Option<f64>>,
     /// Cells being worked out, to stop on cycles.
     busy: Vec<Pos>,
+    /// Set when the chain being worked out grew past [`MAX_DEPTH`]: its
+    /// failures are not final, as the cells may resolve from another start.
+    cut: bool,
+    /// Filled cells read by ranges so far (see [`MAX_VISITS`]).
+    visits: u64,
+    /// Ranges read so far, by (first row, first column, last column): the
+    /// last row read and what was found.
+    ranges: HashMap<(u32, u32, u32), (u32, Agg)>,
 }
 
 impl Eval<'_, '_> {
@@ -75,7 +102,11 @@ impl Eval<'_, '_> {
         if let Some(v) = self.done.get(&pos) {
             return *v;
         }
-        if self.busy.contains(&pos) || self.busy.len() >= MAX_DEPTH {
+        if self.busy.len() >= MAX_DEPTH {
+            self.cut = true;
+            return None;
+        }
+        if self.busy.contains(&pos) {
             return None;
         }
         self.busy.push(pos);
@@ -91,28 +122,98 @@ impl Eval<'_, '_> {
         });
         self.busy.pop();
         let v = v.filter(|v| v.is_finite());
-        self.done.insert(pos, v);
+        if v.is_some() || !self.cut {
+            self.done.insert(pos, v);
+        }
+        if self.busy.is_empty() {
+            self.cut = false;
+        }
         v
     }
 
     /// The numbers in a range; empty and text cells are skipped.
-    fn range(&mut self, a: Pos, b: Pos) -> Option<Vec<f64>> {
+    ///
+    /// A range that only grows downwards from one a formula above already
+    /// read (`SUM($A$1:A9)` after `SUM($A$1:A8)`) reads just the new rows,
+    /// so a column of running totals takes linear, not quadratic, time.
+    fn range(&mut self, a: Pos, b: Pos) -> Option<Agg> {
         let (r0, r1) = (a.0.min(b.0), a.0.max(b.0));
         let (c0, c1) = (a.1.min(b.1), a.1.max(b.1));
         let n = (r1 - r0 + 1) as usize * (c1 - c0 + 1) as usize;
         if n > MAX_RANGE {
             return None;
         }
-        let mut out = Vec::new();
-        for r in r0..=r1 {
+        let key = (r0, c0, c1);
+        let (from, mut agg) = match self.ranges.get(&key) {
+            Some((end, agg)) if *end <= r1 => (end.saturating_add(1), agg.clone()),
+            _ => (r0, Agg::default()),
+        };
+        let mut cells = Vec::new();
+        if from <= r1 {
             for c in c0..=c1 {
-                let p = (r, c);
-                if self.sheet.numbers.contains_key(&p) || self.sheet.formulas.contains_key(&p) {
-                    out.push(self.cell(p)?);
-                }
+                cells.extend(self.filled.range((c, from)..=(c, r1)).map(|&(c, r)| (r, c)));
             }
         }
-        Some(out)
+        self.visits = self.visits.saturating_add(cells.len() as u64 + 1);
+        if self.visits > MAX_VISITS {
+            return None;
+        }
+        // Row by row, as a spreadsheet reads a range.
+        cells.sort_unstable();
+        for p in cells {
+            agg.push(self.cell(p)?);
+        }
+        self.ranges.insert(key, (r1, agg.clone()));
+        Some(agg)
+    }
+}
+
+/// The arguments of a function: what SUM, AVERAGE, MIN, MAX, COUNT and
+/// PRODUCT need, plus the first few values for ABS and ROUND.
+#[derive(Debug, Clone)]
+struct Agg {
+    sum: f64,
+    count: usize,
+    min: f64,
+    max: f64,
+    product: f64,
+    first: Vec<f64>,
+}
+
+impl Default for Agg {
+    fn default() -> Self {
+        Agg {
+            sum: 0.0,
+            count: 0,
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            product: 1.0,
+            first: Vec::new(),
+        }
+    }
+}
+
+impl Agg {
+    fn push(&mut self, v: f64) {
+        self.sum += v;
+        self.count += 1;
+        self.min = self.min.min(v);
+        self.max = self.max.max(v);
+        self.product *= v;
+        if self.first.len() < 3 {
+            self.first.push(v);
+        }
+    }
+
+    fn merge(&mut self, o: &Agg) {
+        self.sum += o.sum;
+        self.count += o.count;
+        self.min = self.min.min(o.min);
+        self.max = self.max.max(o.max);
+        self.product *= o.product;
+        for v in o.first.iter().take(3 - self.first.len().min(3)) {
+            self.first.push(*v);
+        }
     }
 }
 
@@ -288,8 +389,8 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     /// Function arguments up to `)`: ranges give all their numbers.
-    fn args(&mut self) -> Option<Vec<f64>> {
-        let mut out = Vec::new();
+    fn args(&mut self) -> Option<Agg> {
+        let mut out = Agg::default();
         if self.eat(')') {
             return Some(out);
         }
@@ -301,7 +402,7 @@ impl Parser<'_, '_, '_, '_> {
             ) {
                 let (a, b) = (*a, *b);
                 self.at += 3;
-                out.extend(self.ev.range(a, b)?);
+                out.merge(&self.ev.range(a, b)?);
             } else {
                 out.push(self.expr()?);
             }
@@ -315,22 +416,21 @@ impl Parser<'_, '_, '_, '_> {
     }
 }
 
-fn call(name: &str, a: &[f64]) -> Option<f64> {
-    let sum = || a.iter().sum::<f64>();
+fn call(name: &str, a: &Agg) -> Option<f64> {
+    // Only the single-value functions look at the values one by one.
+    let few = (a.count <= 2).then_some(a.first.as_slice());
     match name {
-        "SUM" => Some(sum()),
-        "AVERAGE" => (!a.is_empty()).then(|| sum() / a.len() as f64),
-        "MIN" => Some(a.iter().copied().fold(f64::INFINITY, f64::min)).filter(|v| v.is_finite()),
-        "MAX" => {
-            Some(a.iter().copied().fold(f64::NEG_INFINITY, f64::max)).filter(|v| v.is_finite())
-        }
-        "COUNT" => Some(a.len() as f64),
-        "PRODUCT" => Some(a.iter().product()),
-        "ABS" => match a {
+        "SUM" => Some(a.sum),
+        "AVERAGE" => (a.count > 0).then(|| a.sum / a.count as f64),
+        "MIN" => Some(a.min).filter(|v| v.is_finite()),
+        "MAX" => Some(a.max).filter(|v| v.is_finite()),
+        "COUNT" => Some(a.count as f64),
+        "PRODUCT" => Some(a.product),
+        "ABS" => match few? {
             [x] => Some(x.abs()),
             _ => None,
         },
-        "ROUND" => match a {
+        "ROUND" => match few? {
             [x, d] if (-15.0..=15.0).contains(d) => {
                 let m = 10f64.powi(*d as i32);
                 Some((x * m).round() / m)
@@ -413,6 +513,84 @@ mod tests {
         assert_eq!(at(&m, "C1"), Some(349.65));
         assert_eq!(at(&m, "C2"), Some(0.3));
         assert_eq!(general(1e-300), 1e-300);
+    }
+
+    fn column(n: u32, f: impl Fn(u32) -> String) -> HashMap<Pos, f64> {
+        let numbers = (0..n).map(|r| ((r, 0), 1.0)).collect();
+        let formulas = (0..n).map(|r| ((r, 1), f(r + 1))).collect();
+        evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+        })
+    }
+
+    #[test]
+    fn long_chains_resolve_every_cell_every_time() {
+        // A running balance: B1 = A1, Bn = B(n-1) + An. Longer than the
+        // depth limit, it used to leave a different random set of cells as
+        // formula text on every run.
+        let up = |r: u32| {
+            if r == 1 {
+                "A1".to_owned()
+            } else {
+                format!("B{}+A{r}", r - 1)
+            }
+        };
+        for _ in 0..3 {
+            let m = column(500, up);
+            assert_eq!(m.len(), 500);
+            assert_eq!(at(&m, "B500"), Some(500.0));
+            assert_eq!(at(&m, "B137"), Some(137.0));
+        }
+        // The same chain pointing downwards: B500 = A500, Bn = B(n+1) + An.
+        let down = |r: u32| {
+            if r == 500 {
+                "A500".to_owned()
+            } else {
+                format!("B{}+A{r}", r + 1)
+            }
+        };
+        let m = column(500, down);
+        assert_eq!(m.len(), 500);
+        assert_eq!(at(&m, "B1"), Some(500.0));
+    }
+
+    #[test]
+    fn a_column_of_running_totals_is_quick() {
+        // Bn = SUM($A$1:An) over 30 000 rows used to read 450 million cells.
+        let started = std::time::Instant::now();
+        let m = column(30_000, |r| format!("SUM($A$1:A{r})"));
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(m.len(), 30_000);
+        assert_eq!(at(&m, "B30000"), Some(30_000.0));
+        assert_eq!(at(&m, "B12345"), Some(12_345.0));
+    }
+
+    #[test]
+    fn ranges_feed_every_function() {
+        let m = run(
+            &[("A1", -2.5), ("A2", 4.0), ("A3", 0.5)],
+            &[
+                ("B1", "MIN(A1:A3)"),
+                ("B2", "MAX(A1:A3, 9)"),
+                ("B3", "COUNT(A1:A3, C1:C9)"),
+                ("B4", "PRODUCT(A1:A3)"),
+                ("B5", "ABS(A1:A1)"),
+                ("B6", "ROUND(A1:A1, 0)"),
+                ("B7", "MIN(C1:C9)"),
+                ("B8", "ABS(A1:A2)"),
+                ("B9", "SUM(A1:A2)+SUM(A1:A3)"),
+            ],
+        );
+        assert_eq!(at(&m, "B1"), Some(-2.5));
+        assert_eq!(at(&m, "B2"), Some(9.0));
+        assert_eq!(at(&m, "B3"), Some(3.0));
+        assert_eq!(at(&m, "B4"), Some(-5.0));
+        assert_eq!(at(&m, "B5"), Some(2.5));
+        assert_eq!(at(&m, "B6"), Some(-3.0));
+        assert_eq!(at(&m, "B7"), None);
+        assert_eq!(at(&m, "B8"), None);
+        assert_eq!(at(&m, "B9"), Some(3.5));
     }
 
     #[test]
