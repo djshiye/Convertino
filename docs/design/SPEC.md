@@ -867,7 +867,7 @@ The source file is opened read-only and never written. Multi-file outputs
 | 10-page DOCX → PDF | ≤ 5 s cold (first job after login), ≤ 2 s warm |
 | 10-page Markdown → PDF | ≤ 1.5 s |
 | 100 MB MP4 → MKV (remux) | ≤ 2 s |
-| 5-minute MP3 → Opus | ≤ 3 s |
+| 5-minute MP3 → Opus | ≤ 4 s (raised from 3 s by Dino on 2026-12-15: libopus at full quality needs ~3.6 s on a 4-core machine) |
 | 10,000-row CSV → XLSX | ≤ 1 s |
 | Preview of a 12 MP JPEG (drop to cross-fade start) | ≤ 300 ms |
 | Frame time while animating | ≤ 16 ms at 60 Hz |

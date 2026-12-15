@@ -265,7 +265,8 @@ fn spec_12_budgets() {
     let (p50, p95) = measure(|| convert(&eng, &mp3, Format::Opus, &out), true);
     rows.push(Row {
         name: "5-minute MP3 → Opus",
-        budget_ms: 3000,
+        // Raised from 3 s by Dino (2026-12-15) to keep full Opus quality.
+        budget_ms: 4000,
         p50,
         p95,
     });
