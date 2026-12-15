@@ -9,7 +9,7 @@
 //! (`1:1`). Anything else is shown as the formula itself (`=VLOOKUP(…)`),
 //! so nothing silently disappears.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Most formula cells evaluated per sheet, and deepest chain of references.
 const MAX_FORMULAS: usize = 200_000;
@@ -32,6 +32,10 @@ pub struct Sheet<'a> {
     pub numbers: &'a HashMap<Pos, f64>,
     /// Formulas (without `=`) of cells with no saved value.
     pub formulas: &'a HashMap<Pos, String>,
+    /// Cells among `numbers` that hold TRUE or FALSE. A formula naming one
+    /// reads 1 or 0, but ranges skip them, as in every spreadsheet:
+    /// `SUM(A1:A9)` ignores a TRUE in A3.
+    pub logical: &'a HashSet<Pos>,
 }
 
 /// Evaluates every formula; returns the value of each cell it could work
@@ -44,6 +48,7 @@ pub fn evaluate_all(sheet: &Sheet<'_>) -> HashMap<Pos, f64> {
         busy: Vec::new(),
         cut: false,
         visits: 0,
+        conds: HashMap::new(),
     };
     // Top to bottom, so a chain that refers upwards (a running balance)
     // resolves one link at a time; then bottom to top for chains that
@@ -83,6 +88,60 @@ struct Eval<'s, 'a> {
     cut: bool,
     /// Column reads and cell look-ups by ranges so far (see [`MAX_VISITS`]).
     visits: u64,
+    /// Sorted indexes for SUMIF and friends, by (range, sum range corner).
+    conds: HashMap<(Pos, Pos, Option<Pos>), CondIndex>,
+}
+
+/// The cells of a SUMIF range sorted by value, with running totals of what
+/// each adds, so every numeric condition is answered by binary search. A
+/// sheet with a SUMIF on each of its 20 000 rows reads the range once.
+struct CondIndex {
+    keys: Vec<f64>,
+    /// Running totals of the added values; `bad` counts the ones that could
+    /// not be worked out, which make a sum over them unknown.
+    sums: Vec<f64>,
+    bad: Vec<usize>,
+}
+
+impl CondIndex {
+    fn new(mut cells: Vec<(f64, Option<f64>)>) -> CondIndex {
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut sums = Vec::with_capacity(cells.len() + 1);
+        let mut bad = Vec::with_capacity(cells.len() + 1);
+        let (mut s, mut n) = (0.0, 0usize);
+        sums.push(s);
+        bad.push(n);
+        for (_, v) in &cells {
+            match v {
+                Some(v) => s += v,
+                None => n += 1,
+            }
+            sums.push(s);
+            bad.push(n);
+        }
+        CondIndex {
+            keys: cells.into_iter().map(|c| c.0).collect(),
+            sums,
+            bad,
+        }
+    }
+
+    /// The sum and count of the cells meeting `cond`.
+    fn query(&self, cond: Cond) -> Option<(f64, usize)> {
+        let below = |n: f64| self.keys.partition_point(|k| *k < n);
+        let upto = |n: f64| self.keys.partition_point(|k| *k <= n);
+        let (lo, hi) = match cond {
+            Cond::Eq(n) => (below(n), upto(n)),
+            Cond::Lt(n) => (0, below(n)),
+            Cond::Le(n) => (0, upto(n)),
+            Cond::Gt(n) => (upto(n), self.keys.len()),
+            Cond::Ge(n) => (below(n), self.keys.len()),
+        };
+        if self.bad.get(hi)? != self.bad.get(lo)? {
+            return None;
+        }
+        Some((self.sums.get(hi)? - self.sums.get(lo)?, hi - lo))
+    }
 }
 
 /// What one function argument needs from a run of cells.
@@ -229,7 +288,9 @@ impl Column {
 fn columns(sheet: &Sheet<'_>) -> BTreeMap<u32, Column> {
     let mut by_col: BTreeMap<u32, Vec<(u32, Option<f64>)>> = BTreeMap::new();
     for (&(r, c), &v) in sheet.numbers {
-        by_col.entry(c).or_default().push((r, Some(v)));
+        if !sheet.logical.contains(&(r, c)) {
+            by_col.entry(c).or_default().push((r, Some(v)));
+        }
     }
     for &(r, c) in sheet.formulas.keys() {
         if !sheet.numbers.contains_key(&(r, c)) {
@@ -353,6 +414,42 @@ impl Eval<'_, '_> {
             }
         }
         Some(out)
+    }
+
+    /// Sum and count of the cells of range `a:b` meeting `cond`, adding the
+    /// cells of the range starting at `other` that line up with them, or
+    /// the cells themselves.
+    fn conditional(
+        &mut self,
+        a: Pos,
+        b: Pos,
+        other: Option<Pos>,
+        cond: Cond,
+    ) -> Option<(f64, usize)> {
+        let tl = (a.0.min(b.0), a.1.min(b.1));
+        let br = (a.0.max(b.0), a.1.max(b.1));
+        let key = (tl, br, other);
+        if !self.conds.contains_key(&key) {
+            let mut cells = Vec::new();
+            for (pos, v) in self.cells_in(tl, br)? {
+                let add = match other {
+                    Some(o) => {
+                        let at = (o.0 + (pos.0 - tl.0), o.1 + (pos.1 - tl.1));
+                        self.visit()?;
+                        // TRUE and FALSE add nothing, as text doesn't.
+                        if self.sheet.logical.contains(&at) {
+                            Some(0.0)
+                        } else {
+                            self.cell(at)
+                        }
+                    }
+                    None => Some(v),
+                };
+                cells.push((v, add));
+            }
+            self.conds.insert(key, CondIndex::new(cells));
+        }
+        self.conds.get(&key)?.query(cond)
     }
 
     fn visit(&mut self) -> Option<()> {
@@ -693,23 +790,9 @@ impl Parser<'_, '_, '_, '_> {
         if !self.eat(')') {
             return None;
         }
-        let top_left = (a.0.min(b.0), a.1.min(b.1));
-        let (mut sum, mut count) = (0.0, 0usize);
-        for (pos, v) in self.ev.cells_in(a, b)? {
-            if !cond.holds(v) {
-                continue;
-            }
-            count += 1;
-            // The other range lines up with this one from its top left.
-            sum += match other {
-                Some((oa, ob)) => {
-                    let o = (oa.0.min(ob.0), oa.1.min(ob.1));
-                    let at = (o.0 + (pos.0 - top_left.0), o.1 + (pos.1 - top_left.1));
-                    self.ev.cell(at)?
-                }
-                None => v,
-            };
-        }
+        // The other range lines up with this one from its top left.
+        let other = other.map(|(oa, ob)| (oa.0.min(ob.0), oa.1.min(ob.1)));
+        let (sum, count) = self.ev.conditional(a, b, other, cond)?;
         match name {
             "COUNTIF" => Some(count as f64),
             "AVERAGEIF" => (count > 0).then(|| sum / count as f64),
@@ -772,16 +855,6 @@ impl Cond {
         let n: f64 = rest.trim().parse().ok()?;
         n.is_finite().then(|| make(n))
     }
-
-    fn holds(self, v: f64) -> bool {
-        match self {
-            Cond::Eq(n) => v == n,
-            Cond::Lt(n) => v < n,
-            Cond::Le(n) => v <= n,
-            Cond::Gt(n) => v > n,
-            Cond::Ge(n) => v >= n,
-        }
-    }
 }
 
 fn call(name: &str, a: &Agg) -> Option<f64> {
@@ -826,6 +899,7 @@ mod tests {
         evaluate_all(&Sheet {
             numbers: &numbers,
             formulas: &formulas,
+            logical: &HashSet::new(),
         })
     }
 
@@ -889,6 +963,7 @@ mod tests {
         evaluate_all(&Sheet {
             numbers: &numbers,
             formulas: &formulas,
+            logical: &HashSet::new(),
         })
     }
 
@@ -962,6 +1037,7 @@ mod tests {
         let m = evaluate_all(&Sheet {
             numbers: &numbers,
             formulas: &formulas,
+            logical: &HashSet::new(),
         });
         assert_eq!(m.len(), 2 * n as usize);
         assert_eq!(m.get(&(n - 1, 0)).copied(), Some(f64::from(n)));
@@ -1108,12 +1184,82 @@ mod tests {
         let m = evaluate_all(&Sheet {
             numbers: &numbers,
             formulas: &formulas,
+            logical: &HashSet::new(),
         });
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
         assert_eq!(m.len(), 200);
         let total: f64 = (0..50_000u32).map(|r| f64::from(r % 7)).sum();
         // 50 000 = 7 × 7142 + 6: rows 0..=5 of the last week add one more.
         assert_eq!(m.get(&(3, 2)).copied(), Some(3.0 * 7143.0 + total));
+    }
+
+    #[test]
+    fn a_conditional_sum_on_every_row_is_quick() {
+        // Bn = SUMIF(A:A, ">k") on all 20 000 rows used to read the whole
+        // column each time, so the read budget left most rows as text.
+        let n = 20_000u32;
+        let numbers: HashMap<Pos, f64> = (0..n).map(|r| ((r, 0), f64::from(r % 50))).collect();
+        let formulas = (0..n)
+            .map(|r| {
+                (
+                    (r, 1),
+                    format!(
+                        "SUMIF(A:A, \">{}\") + COUNTIF($A$1:$A${n}, {})",
+                        r % 50,
+                        r % 50
+                    ),
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &HashSet::new(),
+        });
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(m.len(), n as usize);
+        // Each value 0..49 appears 400 times.
+        for r in [0u32, 1, 2_500, 19_999] {
+            let k = r % 50;
+            let want: u32 = ((k + 1)..50).map(|v| v * 400).sum::<u32>() + 400;
+            assert_eq!(m.get(&(r, 1)).copied(), Some(f64::from(want)), "row {r}");
+        }
+    }
+
+    #[test]
+    fn true_and_false_are_skipped_by_ranges() {
+        // A1 = 5, A2 = TRUE, A3 = FALSE: spreadsheets give SUM 5, COUNT 1,
+        // AVERAGE 5, while a formula naming A2 reads 1.
+        let numbers = HashMap::from([
+            ((0, 0), 5.0),
+            ((1, 0), 1.0),
+            ((2, 0), 0.0),
+            ((0, 2), 1.0),
+            ((1, 2), 1.0),
+        ]);
+        let logical = HashSet::from([(1, 0), (2, 0), (1, 2)]);
+        let formulas = HashMap::from([
+            ((0, 1), "SUM(A1:A3)".to_owned()),
+            ((1, 1), "COUNT(A:A)".to_owned()),
+            ((2, 1), "AVERAGE(A1:A3)".to_owned()),
+            ((3, 1), "A2+1".to_owned()),
+            ((4, 1), "COUNTIF(A:A, 1)".to_owned()),
+            ((5, 1), "SUMIF(C1:C2, 1, A1:A2)".to_owned()),
+        ]);
+        let m = evaluate_all(&Sheet {
+            numbers: &numbers,
+            formulas: &formulas,
+            logical: &logical,
+        });
+        let b = |r: u32| m.get(&(r, 1)).copied();
+        assert_eq!(b(0), Some(5.0));
+        assert_eq!(b(1), Some(1.0));
+        assert_eq!(b(2), Some(5.0));
+        assert_eq!(b(3), Some(2.0));
+        assert_eq!(b(4), Some(0.0));
+        // C1 = 1 matches and adds A1; C2 is TRUE, so it doesn't match.
+        assert_eq!(b(5), Some(5.0));
     }
 
     #[test]

@@ -192,7 +192,11 @@ fn with_formula_values(
         return rows;
     };
     let mut numbers = HashMap::new();
+    let mut logical = std::collections::HashSet::new();
     for (r, c, d) in range.used_cells() {
+        if matches!(d, Data::Bool(_)) {
+            logical.insert((origin.0 + r as u32, origin.1 + c as u32));
+        }
         let v = match d {
             Data::Float(x) => Some(*x),
             Data::Int(i) => Some(*i as f64),
@@ -223,6 +227,7 @@ fn with_formula_values(
     let values = super::formula::evaluate_all(&super::formula::Sheet {
         numbers: &numbers,
         formulas: &missing,
+        logical: &logical,
     });
     for (pos, text) in &missing {
         // Formula cells before the value range's start are not shown.
