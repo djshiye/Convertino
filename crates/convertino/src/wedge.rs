@@ -68,6 +68,8 @@ mod imp {
         /// 0 to 1 while fanning out (spec 5.7); 1 at rest.
         pub reveal: Cell<f32>,
         pub notch: Cell<bool>,
+        /// The fill on screen, easing toward the CSS colour (spec 5.7).
+        pub fill: crate::fill::FillEase,
         pub content: RefCell<Option<gtk::Box>>,
         pub icon: RefCell<Option<gtk::Image>>,
         pub name: RefCell<Option<gtk::Label>>,
@@ -98,6 +100,7 @@ mod imp {
             self.scale.set(1.0);
             self.reveal.set(1.0);
             self.hint_fits.set(true);
+            obj.connect_unmap(|w| w.imp().fill.reset());
             obj.set_focusable(true);
             obj.set_overflow(gtk::Overflow::Visible);
 
@@ -209,12 +212,16 @@ mod imp {
                 snapshot.push_opacity(f64::from(reveal));
             }
             let path = self.path();
-            snapshot.append_fill(&path, gsk::FillRule::Winding, &obj.color());
+            let fill = self.fill.paint(obj.upcast_ref(), obj.color());
+            snapshot.append_fill(&path, gsk::FillRule::Winding, &fill);
             let pal = self.palette.get();
             let s = self.scale.get();
             // The same state flag CSS uses for :focus-visible, so the fill
             // and the ring always agree.
-            if obj.state_flags().contains(gtk::StateFlags::FOCUS_VISIBLE) {
+            if draws_focus_ring(
+                obj.state_flags().contains(gtk::StateFlags::FOCUS_VISIBLE),
+                obj.has_css_class("faded"),
+            ) {
                 // A 2 px line with a 2 px halo on each side, readable on a
                 // filled accent wedge and on a plain one (spec 5.2).
                 snapshot.append_stroke(&path, &gsk::Stroke::new(6.0 * s), &pal.surface);
@@ -273,6 +280,13 @@ glib::wrapper! {
     pub struct Wedge(ObjectSubclass<imp::Wedge>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+/// Whether a wedge draws the keyboard focus ring. A faded wedge (another
+/// one is converting) never does, even if it still holds focus from
+/// before the number key was pressed: only the chosen wedge looks chosen.
+pub fn draws_focus_ring(focus_visible: bool, faded: bool) -> bool {
+    focus_visible && !faded
 }
 
 impl Wedge {
@@ -419,5 +433,15 @@ impl Wedge {
         if let Some(f) = self.imp().on_activate.borrow().as_ref() {
             f();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_wedge_still_in_play_draws_the_focus_ring() {
+        assert!(super::draws_focus_ring(true, false));
+        assert!(!super::draws_focus_ring(true, true));
+        assert!(!super::draws_focus_ring(false, false));
     }
 }

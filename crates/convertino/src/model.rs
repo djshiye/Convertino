@@ -267,6 +267,13 @@ pub fn saved_in(folder: &Path, downloads: Option<&Path>) -> String {
     }
 }
 
+/// Whether number keys act in this state, so the rim may show them: in
+/// Idle (open a family's chooser) and Menu (convert). While converting
+/// or dragging they do nothing, so their numbers stay hidden (spec 6.1).
+pub fn number_keys_work(phase: &Phase) -> bool {
+    matches!(phase, Phase::Idle | Phase::Menu)
+}
+
 /// How a run of conversions ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
@@ -362,11 +369,12 @@ impl Loads {
 }
 
 /// The hub's tooltip: the full name of the one loaded file while its
-/// formats are shown (a long name is cut short in the hub), and none in
-/// every other state, so no earlier file's name lingers.
-pub fn hub_tooltip(phase: &Phase, files: &[Loaded]) -> Option<String> {
+/// formats are shown, but only when the hub had to cut it short (`shown`
+/// is the title as drawn). A tooltip that repeats the title would cover
+/// it. None in every other state, so no earlier file's name lingers.
+pub fn hub_tooltip(phase: &Phase, files: &[Loaded], shown: &str) -> Option<String> {
     match (phase, files) {
-        (Phase::Menu, [one]) => Some(file_name(&one.path)),
+        (Phase::Menu, [one]) => Some(file_name(&one.path)).filter(|full| full != shown),
         _ => None,
     }
 }
@@ -488,6 +496,20 @@ mod tests {
     }
 
     #[test]
+    fn rim_numbers_show_only_where_number_keys_act() {
+        assert!(number_keys_work(&Phase::Idle));
+        assert!(number_keys_work(&Phase::Menu));
+        let busy = Phase::Converting {
+            target: Format::Jpeg,
+            progress: Some(0.5),
+            current: 1,
+        };
+        for p in [busy, Phase::DragOver, Phase::Success, Phase::Error] {
+            assert!(!number_keys_work(&p), "{p:?}");
+        }
+    }
+
+    #[test]
     fn runs_end_truthfully() {
         use ConvertError::{Cancelled, Failed};
         assert_eq!(run_end(3, &[], false), End::Success);
@@ -574,16 +596,19 @@ mod tests {
             format: Format::Png,
             size: 1,
         }];
+        // A name cut short in the hub gets its full name as a tooltip.
         assert_eq!(
-            hub_tooltip(&Phase::Menu, &one).as_deref(),
+            hub_tooltip(&Phase::Menu, &one, "holi…ay.png").as_deref(),
             Some("holiday.png")
         );
+        // A name shown whole gets none: it would only cover the title.
+        assert_eq!(hub_tooltip(&Phase::Menu, &one, "holiday.png"), None);
         // Idle and drag over keep no earlier file's name (round 7).
         for p in [Phase::Idle, Phase::DragOver, Phase::Success, Phase::Error] {
-            assert_eq!(hub_tooltip(&p, &one), None, "{p:?}");
+            assert_eq!(hub_tooltip(&p, &one, ""), None, "{p:?}");
         }
         let two = vec![one[0].clone(), one[0].clone()];
-        assert_eq!(hub_tooltip(&Phase::Menu, &two), None);
-        assert_eq!(hub_tooltip(&Phase::Menu, &[]), None);
+        assert_eq!(hub_tooltip(&Phase::Menu, &two, ""), None);
+        assert_eq!(hub_tooltip(&Phase::Menu, &[], ""), None);
     }
 }

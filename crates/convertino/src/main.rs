@@ -1,5 +1,6 @@
 //! Convertino: hold a file, press a shortcut, pick a format.
 
+mod fill;
 mod geometry;
 mod hub;
 mod model;
@@ -15,6 +16,7 @@ mod settings;
 mod shortcut;
 mod slots;
 mod stage;
+mod thumb;
 mod wedge;
 
 use std::cell::RefCell;

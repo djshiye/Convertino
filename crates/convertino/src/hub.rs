@@ -39,6 +39,9 @@ pub struct HubColors {
     pub error: gdk::RGBA,
     /// Text colour, used faintly for the progress track.
     pub fg: gdk::RGBA,
+    /// High contrast only: a 1 px edge round the hub, so a plain hub still
+    /// reads against the ring surface (spec 5.4).
+    pub outline: Option<gdk::RGBA>,
 }
 
 impl Default for HubColors {
@@ -48,6 +51,7 @@ impl Default for HubColors {
             success: gdk::RGBA::GREEN,
             error: gdk::RGBA::RED,
             fg: gdk::RGBA::BLACK,
+            outline: None,
         }
     }
 }
@@ -61,6 +65,9 @@ mod imp {
         pub scale: Cell<f32>,
         pub colors: Cell<HubColors>,
         pub spin: Cell<f32>,
+        /// How much of the success check is drawn, 0 to 1.
+        pub check: Cell<f32>,
+        pub check_anim: RefCell<Option<adw::TimedAnimation>>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub content: RefCell<Option<gtk::Box>>,
         pub icon: RefCell<Option<gtk::Image>>,
@@ -241,26 +248,90 @@ mod imp {
                         snapshot.append_stroke(&b.to_path(), &stroke, &col.accent);
                     }
                 }
-                HubMode::Success => {
+                HubMode::Success | HubMode::Error => {
+                    // The hub stays plain; the result sits on a small
+                    // tinted disc behind the icon (mockups 06 and 07).
+                    let mark = self
+                        .icon
+                        .borrow()
+                        .as_ref()
+                        .and_then(|i| i.compute_bounds(&*obj))
+                        .map_or(c, |b| b.center());
+                    let disc = |radius: f32| {
+                        let b = gsk::PathBuilder::new();
+                        b.add_circle(&mark, radius);
+                        b.to_path()
+                    };
+                    let success = self.mode.get() == HubMode::Success;
+                    let (base, alpha) = if success {
+                        (col.success, 0.14)
+                    } else {
+                        (col.error, 0.10)
+                    };
                     snapshot.append_fill(
-                        &circle(r),
+                        &disc(MARK_R * s),
                         gsk::FillRule::Winding,
-                        &tint(col.success, 0.14),
+                        &tint(base, alpha),
                     );
+                    if success {
+                        append_check(snapshot, &mark, s, self.check.get(), &col.success);
+                    }
                 }
-                HubMode::Error => {
-                    snapshot.append_fill(
-                        &circle(r),
-                        gsk::FillRule::Winding,
-                        &tint(col.error, 0.10),
-                    );
-                }
+            }
+            // The progress track already marks the hub's edge; an outline
+            // beside it would read as a double ring.
+            if let Some(edge) = col
+                .outline
+                .filter(|_| !matches!(self.mode.get(), HubMode::Progress(_)))
+            {
+                snapshot.append_stroke(&circle(r - 0.5 * s), &gsk::Stroke::new(s), &edge);
             }
             if let Some(content) = self.content.borrow().as_ref() {
                 obj.snapshot_child(content, snapshot);
             }
         }
     }
+}
+
+/// Radius of the tinted disc behind the success and error marks.
+pub const MARK_R: f32 = 20.0;
+/// Size of the success and error icons.
+const MARK_ICON: i32 = 20;
+
+/// The success check's corners, relative to its centre, at 1x.
+const CHECK: [(f32, f32); 3] = [(-6.0, 0.5), (-2.0, 4.5), (6.5, -4.5)];
+
+/// The check's length at 1x, for the draw-in.
+pub fn check_length() -> f32 {
+    CHECK
+        .iter()
+        .zip(CHECK.iter().skip(1))
+        .map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1))
+        .sum()
+}
+
+/// Draws the first `t` (0 to 1) of the success check around `at`.
+fn append_check(snapshot: &gtk::Snapshot, at: &graphene::Point, s: f32, t: f32, color: &gdk::RGBA) {
+    if t <= 0.01 {
+        return;
+    }
+    let b = gsk::PathBuilder::new();
+    for (n, (x, y)) in CHECK.iter().enumerate() {
+        let (x, y) = (at.x() + x * s, at.y() + y * s);
+        if n == 0 {
+            b.move_to(x, y)
+        } else {
+            b.line_to(x, y)
+        }
+    }
+    let stroke = gsk::Stroke::new(2.5 * s);
+    stroke.set_line_cap(gsk::LineCap::Round);
+    stroke.set_line_join(gsk::LineJoin::Round);
+    if t < 1.0 {
+        let len = check_length() * s;
+        stroke.set_dash(&[len * t, len]);
+    }
+    snapshot.append_stroke(&b.to_path(), &stroke, color);
 }
 
 glib::wrapper! {
@@ -287,14 +358,42 @@ impl Hub {
 
     /// Sets the theme colours.
     pub fn set_colors(&self, c: HubColors) {
-        self.imp().colors.set(c);
+        let imp = self.imp();
+        imp.colors.set(c);
+        if let Some(i) = imp.icon.borrow().as_ref()
+            && let Some(t) = i.paintable().and_downcast::<crate::thumb::Thumb>()
+        {
+            t.set_edge(c.fg);
+        }
+        self.queue_draw();
     }
 
     /// Sets what is drawn behind the labels. A spinning progress ring
     /// animates only while animations are enabled.
     pub fn set_mode(&self, mode: HubMode) {
         let imp = self.imp();
-        imp.mode.set(mode);
+        let was = imp.mode.replace(mode);
+        if mode == HubMode::Success && was != HubMode::Success {
+            // The check draws in over 200 ms (spec 5.7); AdwAnimation
+            // jumps straight to the end under Reduce Animation.
+            imp.check.set(0.0);
+            let target = adw::CallbackAnimationTarget::new(glib::clone!(
+                #[weak(rename_to = hub)]
+                self,
+                move |v| {
+                    hub.imp().check.set(v as f32);
+                    hub.queue_draw();
+                }
+            ));
+            let anim = adw::TimedAnimation::new(self, 0.0, 1.0, 200, target);
+            anim.set_easing(adw::Easing::EaseOutCubic);
+            adw::prelude::AnimationExt::play(&anim);
+            imp.check_anim.replace(Some(anim));
+        } else if mode != HubMode::Success
+            && let Some(a) = imp.check_anim.take()
+        {
+            adw::prelude::AnimationExt::skip(&a);
+        }
         let spinning =
             matches!(mode, HubMode::Progress(None)) && self.settings().is_gtk_enable_animations();
         if spinning && imp.tick.borrow().is_none() {
@@ -316,6 +415,7 @@ impl Hub {
                 "error",
                 matches!(mode, HubMode::Error | HubMode::DragRefused),
             ),
+            ("refused", mode == HubMode::DragRefused),
             ("accent", matches!(mode, HubMode::Idle | HubMode::DragOver)),
         ] {
             if on {
@@ -335,8 +435,15 @@ impl Hub {
             i.set_visible(icon.is_some());
         }
         if let Some(i) = imp.icon.borrow().as_ref() {
-            i.set_pixel_size(32);
-            i.set_opacity(1.0);
+            // Success and error marks are small, on a tinted disc. The
+            // check itself is drawn by the hub, so its icon only holds
+            // the place (and names it for screen readers).
+            let mode = imp.mode.get();
+            let mark = matches!(mode, HubMode::Success | HubMode::Error);
+            i.set_pixel_size(if mark { MARK_ICON } else { 32 });
+            i.set_margin_top(if mark { 10 } else { 0 });
+            i.set_margin_bottom(if mark { 10 } else { 0 });
+            i.set_opacity(if mode == HubMode::Success { 0.0 } else { 1.0 });
         }
         if let Some(l) = imp.title.borrow().as_ref() {
             l.set_wrap(true);
@@ -354,10 +461,11 @@ impl Hub {
     /// measured width so the last 12 characters (with the extension) stay
     /// (spec 7.2). The fit is the hub's chord at the title line, less 16 px
     /// on each side.
-    pub fn set_file_title(&self, name: &str) {
+    /// Returns the title as shown.
+    pub fn set_file_title(&self, name: &str) -> String {
         let imp = self.imp();
         let Some(l) = imp.title.borrow().clone() else {
-            return;
+            return name.to_owned();
         };
         let s = imp.scale.get().max(1.0);
         // The title sits just below the centre; measure the chord there.
@@ -370,6 +478,7 @@ impl Hub {
         l.set_label(&fitted);
         l.set_visible(true);
         self.queue_resize();
+        fitted
     }
 
     /// Shows a preview picture instead of the icon, cross-fading in 120 ms
@@ -381,7 +490,8 @@ impl Hub {
         };
         match texture {
             Some(t) => {
-                i.set_paintable(Some(t));
+                let thumb = crate::thumb::Thumb::new(t, imp.colors.get().fg);
+                i.set_paintable(Some(&thumb));
                 i.set_pixel_size(56);
                 i.set_visible(true);
                 i.set_opacity(0.0);
@@ -408,5 +518,15 @@ impl Hub {
         if let Some(f) = self.imp().on_activate.borrow().as_ref() {
             f();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn check_length_spans_both_strokes() {
+        // (-6, 0.5) to (-2, 4.5) is 4√2; (-2, 4.5) to (6.5, -4.5) is √153.25.
+        let want = 4.0 * 2f32.sqrt() + 153.25f32.sqrt();
+        assert!((super::check_length() - want).abs() < 1e-4);
     }
 }

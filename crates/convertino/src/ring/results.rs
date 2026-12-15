@@ -31,8 +31,7 @@ impl Ring {
             if token.is_cancelled() {
                 return;
             }
-            let (w, h, mut rgba) = top_square(p.width as usize, p.height as usize, p.rgba);
-            frame(&mut rgba, w, h);
+            let (w, h, rgba) = top_square(p.width as usize, p.height as usize, p.rgba);
             let bytes = glib::Bytes::from_owned(rgba);
             let texture = gdk::MemoryTexture::new(
                 w as i32,
@@ -146,27 +145,6 @@ fn top_square(w: usize, h: usize, mut rgba: Vec<u8>) -> (usize, usize, Vec<u8>) 
     }
 }
 
-/// Darkens a preview's outermost pixels slightly, so a white page or photo
-/// edge stays visible on the light hub.
-fn frame(rgba: &mut [u8], w: usize, h: usize) {
-    for y in 0..h {
-        for x in 0..w {
-            if x != 0 && y != 0 && x + 1 != w && y + 1 != h {
-                continue;
-            }
-            let i = (y * w + x) * 4;
-            if let Some(px) = rgba.get_mut(i..i + 4) {
-                for c in px.iter_mut().take(3) {
-                    *c = (u16::from(*c) * 4 / 5) as u8;
-                }
-                if let Some(a) = px.get_mut(3) {
-                    *a = (*a).max(48);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -175,13 +153,5 @@ mod tests {
         assert_eq!((w, h, px.len()), (2, 2, 16));
         let (w, h, _) = super::top_square(4, 4, vec![0u8; 64]);
         assert_eq!((w, h), (4, 4));
-    }
-
-    #[test]
-    fn frame_darkens_only_the_edge() {
-        let mut px = vec![255u8; 3 * 3 * 4];
-        super::frame(&mut px, 3, 3);
-        assert_eq!(&px[16..20], &[255, 255, 255, 255], "centre untouched");
-        assert_eq!(&px[0..4], &[204, 204, 204, 255]);
     }
 }
