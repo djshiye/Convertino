@@ -94,7 +94,7 @@ jobs:
           for c in document heic-decode avif-decode \
               encode-mp4 encode-webm encode-mkv encode-mov encode-gif \
               encode-mp3 encode-m4a encode-opus encode-flac encode-wav; do
-            if flatpak run --command=convertino-worker io.github.djshiye.Convertino probe "$c" > probe.log 2>&1; then
+            if flatpak run --command=/app/libexec/convertino-worker io.github.djshiye.Convertino probe "$c" > probe.log 2>&1; then
               echo "ok    $c"
             else
               echo "FAIL  $c"; cat probe.log; failed="$failed $c"
