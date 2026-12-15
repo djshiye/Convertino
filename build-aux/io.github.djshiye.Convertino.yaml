@@ -173,7 +173,6 @@ modules:
     #               plus the older codecs people still have in AVI and MOV
     #   audio       MP3 (LAME), AAC, Opus (libopus), FLAC, WAV/PCM, Vorbis (read)
     #   filters     the ones the app's GIF and scaling commands use
-    # Protocols: file, and pipe for the -progress stream the app reads.
     # No network, no devices, no GPL parts (so FFmpeg stays LGPL).
     buildsystem: autotools
     config-opts:
@@ -194,19 +193,19 @@ modules:
       - --enable-libvpx
       - --enable-libopenh264
       - --enable-libdav1d
-      - --enable-protocol=file,pipe
+      - --enable-protocol=file
       - --enable-demuxer=mov,matroska,mp3,ogg,flac,wav,avi,aac,ac3,gif,image2
       - --enable-muxer=mp4,mov,ipod,matroska,webm,mp3,ogg,opus,flac,wav,gif,image2,null
       - --enable-parser=aac,aac_latm,ac3,av1,flac,gif,h264,hevc,mjpeg,mpeg4video,mpegaudio,opus,png,vorbis,vp8,vp9
-      - --enable-decoder=h264,hevc,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,mjpeg,vp8,vp9,libdav1d,prores,gif,png,rawvideo
+      - --enable-decoder=h264,hevc,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,mjpeg,vp8,vp9,libdav1d,prores,gif,png
       - --enable-decoder=aac,aac_latm,ac3,eac3,alac,flac,mp3,mp3float,opus,libopus,vorbis
       - --enable-decoder=pcm_alaw,pcm_mulaw,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f64le
-      - --enable-decoder=movtext,subrip,srt,ass,ssa,webvtt
+      - --enable-decoder=mov_text,subrip,srt,ass,ssa,webvtt
       - --enable-encoder=libopenh264,libvpx_vp8,libvpx_vp9
       - --enable-encoder=aac,libmp3lame,libopus,flac,pcm_s16le,pcm_s24le
-      - --enable-encoder=gif,mjpeg,png,movtext,srt,subrip
+      - --enable-encoder=gif,mjpeg,png,mov_text,srt,subrip
       - --enable-bsf=aac_adtstoasc,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,av1_frame_merge,av1_frame_split,null
-      - --enable-filter=null,anull,format,aformat,scale,aresample,fps,split,asplit,palettegen,paletteuse,setpts,asetpts,trim,atrim,crop,thumbnail,transpose,hflip,vflip
+      - --enable-filter=null,anull,format,aformat,scale,aresample,fps,split,asplit,palettegen,paletteuse,setpts,asetpts,trim,atrim,crop,thumbnail,transpose,hflip,vflip,fifo,afifo
     sources:
       - type: git
         url: https://github.com/FFmpeg/FFmpeg.git
